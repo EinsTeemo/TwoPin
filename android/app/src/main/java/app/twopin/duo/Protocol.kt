@@ -1,0 +1,96 @@
+package app.twopin.duo
+
+import org.json.JSONObject
+import java.net.URI
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/** Everything both phones must agree on. Keep in sync with Protocol.swift. */
+
+/** role is this phone's slot on the server: "a" created the pairing, "b" joined it. */
+data class Pairing(val url: String, val token: String, val key: ByteArray, val role: String) {
+    val partnerRole get() = if (role == "a") "b" else "a"
+
+    /** The code the first phone shows and the second phone pastes. */
+    fun code(): String {
+        val json = JSONObject().put("u", url).put("t", token).put("k", b64url(key)).toString()
+        return PREFIX + b64url(json.toByteArray())
+    }
+
+    companion object {
+        private const val PREFIX = "twopin1."
+
+        fun create(serverAddress: String, token: String): Pairing {
+            require(token.trim().length >= 32) { "The access token looks incomplete." }
+            val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            return Pairing(cleanUrl(serverAddress), token.trim(), key, "a")
+        }
+
+        fun join(code: String): Pairing {
+            val text = code.filterNot { it.isWhitespace() }
+            require(text.startsWith(PREFIX)) { "This is not a TwoPin pairing code." }
+            try {
+                val json = JSONObject(String(Base64.getUrlDecoder().decode(text.removePrefix(PREFIX))))
+                val key = Base64.getUrlDecoder().decode(json.getString("k"))
+                require(key.size == 32)
+                return Pairing(cleanUrl(json.getString("u")), json.getString("t"), key, "b")
+            } catch (e: Exception) {
+                throw IllegalArgumentException("The pairing code is damaged or incomplete.")
+            }
+        }
+
+        private fun b64url(b: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
+
+        /** HTTPS is required; plain HTTP is accepted only for a test server on the same computer. */
+        fun cleanUrl(input: String): String {
+            var s = input.trim().trimEnd('/')
+            if (!s.contains("://")) s = "https://$s"
+            val uri = runCatching { URI(s) }.getOrNull()
+            val local = uri?.host == "127.0.0.1"
+            require(uri?.host != null && (uri.scheme == "https" || (uri.scheme == "http" && local))) {
+                "Enter the server address as https://…"
+            }
+            return s
+        }
+    }
+}
+
+data class Position(
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val accuracy: Double,
+    val time: Long,
+    val everyMinutes: Int,
+)
+
+/** AES-256-GCM, laid out as base64(nonce 12 | ciphertext | tag 16). */
+object Sealed {
+    private fun aad(role: String) = "twopin1:$role".toByteArray()
+
+    fun seal(p: Position, key: ByteArray, role: String): String {
+        val json = JSONObject()
+            .put("name", p.name).put("lat", p.lat).put("lon", p.lon)
+            .put("acc", p.accuracy).put("ts", p.time).put("every", p.everyMinutes)
+        val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(aad(role))
+        return Base64.getEncoder().encodeToString(nonce + cipher.doFinal(json.toString().toByteArray()))
+    }
+
+    fun open(blob: String, key: ByteArray, role: String): Position {
+        val raw = Base64.getDecoder().decode(blob)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, raw, 0, 12))
+        cipher.updateAAD(aad(role))
+        val j = JSONObject(String(cipher.doFinal(raw, 12, raw.size - 12)))
+        return Position(
+            j.getString("name"), j.getDouble("lat"), j.getDouble("lon"),
+            j.getDouble("acc"), j.getLong("ts"), j.getInt("every"),
+        )
+    }
+}

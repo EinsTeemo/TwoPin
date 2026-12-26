@@ -1,0 +1,80 @@
+# TwoPin
+
+Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval.
+
+- `server/`: small relay for your Linux server (Python, no extra packages)
+- `android/`: Android app (Kotlin). Open this folder in Android Studio.
+- `ios/`: iPhone app (Swift). Open `TwoPin.xcodeproj` in Xcode.
+- `TwoPin-android.apk`: the finished Android app
+
+Positions are encrypted on the phone (AES-256-GCM). The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. It never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened.
+
+## 1. Linux server
+
+You need a (sub)domain that points to the server, for example `loc.example.com`. The apps refuse unencrypted connections.
+
+1. On the Mac, open Terminal in the folder that contains `TwoPin` and copy the folder to the server. Replace `USER` and `SERVER`:
+
+       scp -r TwoPin/server USER@SERVER:twopin
+
+2. Log in and install:
+
+       ssh USER@SERVER
+       cd twopin
+       sudo sh install.sh
+
+3. Copy the access token it prints. To see it again: `sudo cat /etc/twopin/token`
+4. Check whether a web server already uses the HTTPS port:
+
+       sudo ss -tlnp | grep ':443'
+
+5. Add HTTPS.
+
+   **Nothing was listed:** install Caddy, which gets the certificate by itself. Ports 80 and 443 must be open in the firewall.
+
+       sudo apt install caddy
+       sudo nano /etc/caddy/Caddyfile
+
+   Replace the content with this, using your domain, then run `sudo systemctl reload caddy`:
+
+       loc.example.com {
+           reverse_proxy 127.0.0.1:8787
+       }
+
+   **nginx was listed:** install certbot if needed (`sudo apt install certbot`), then run this with your domain. The optional second address is a site already on this server; if it stops answering as before, the change is undone.
+
+       sudo sh setup-nginx.sh loc.example.com other-site.example.com
+
+6. Open `https://loc.example.com/health` in a browser. It must show `{"ok": true}`.
+
+## 2. iPhone
+
+1. Open `ios/TwoPin.xcodeproj` in Xcode.
+2. Xcode menu > Settings > Accounts > add your Apple Account.
+3. Connect the iPhone by cable, unlock it and tap Trust.
+4. In Xcode, click TwoPin at the top of the left column, then the TwoPin target > Signing & Capabilities. Choose your team. If Xcode says the bundle identifier is taken, change `app.twopin.duo` to something of your own.
+5. Choose the iPhone in the device list at the top and press the Run button.
+6. The iPhone may ask for Developer Mode: Settings > Privacy & Security > Developer Mode, then restart. If it reports an untrusted developer: Settings > General > VPN & Device Management > trust your account.
+
+With a free Apple Account the app stops opening after 7 days, and you have to press Run again. A paid Apple Developer membership extends this to a year.
+
+## 3. Android
+
+1. Send `TwoPin-android.apk` to the phone, open it, and allow installing from this source.
+2. After switching sharing on, tap every red "Fix" line: location "Allow all the time", and the battery exemption.
+3. Some makers (Samsung, Xiaomi, OnePlus, Huawei) have their own battery manager. If updates stop, set TwoPin to "Unrestricted" or "Never sleeping" there.
+
+## 4. Pair the phones
+
+1. On either phone choose **First phone**, then enter a name, `https://loc.example.com` and the access token.
+2. Tap **Pairing > Copy code** and send it to the other phone through a private messenger. Delete the message afterwards: whoever has the code can see both locations.
+3. On the other phone choose **I have a code** and paste it.
+4. Switch on **Share my location** on both phones. On the iPhone, allow "While Using", then "Always", and keep Precise Location on.
+
+## Good to know
+
+- Do not swipe the iPhone app away in the app switcher. That ends it, and updates may stay away until you open it again.
+- After an iPhone restart, sharing resumes once the phone has been unlocked and has moved a fair distance, or when you open the app.
+- The iPhone keeps a location session open between updates, because iOS has no exact timer for apps. The location indicator stays visible and it uses extra battery.
+- Without a connection, a position is skipped and the next one is sent as usual. The other phone marks updates as overdue after about two missed intervals.
+- To rebuild the APK: in `android/`, run `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew assembleRelease`. Build on this Mac, or the phone will refuse the update.

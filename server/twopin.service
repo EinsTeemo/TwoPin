@@ -1,0 +1,20 @@
+[Unit]
+Description=TwoPin encrypted location relay
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/twopin/twopin_server.py
+Environment=TWOPIN_PORT=8787
+LoadCredential=token:/etc/twopin/token
+DynamicUser=yes
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

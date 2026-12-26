@@ -1,0 +1,215 @@
+import CoreLocation
+import MapKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SetupView: View {
+    @EnvironmentObject private var sharer: Sharer
+    @State private var name = ""
+    @State private var joining = true
+    @State private var code = ""
+    @State private var server = ""
+    @State private var token = ""
+    @State private var problem: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("This phone") { TextField("Your name", text: $name) }
+                Section {
+                    Picker("Setup", selection: $joining) {
+                        Text("I have a code").tag(true)
+                        Text("First phone").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    if joining {
+                        TextField("Pairing code", text: $code, axis: .vertical).lineLimit(1...4).plainInput()
+                    } else {
+                        TextField("https://loc.example.com", text: $server).keyboardType(.URL).plainInput()
+                        TextField("Access token", text: $token).plainInput()
+                    }
+                }
+                Section {
+                    Button(busy ? "Connecting…" : "Connect", action: connect)
+                        .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if let problem { Text(problem).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("TwoPin")
+        }
+    }
+
+    private func connect() {
+        problem = nil
+        busy = true
+        Task {
+            do {
+                let pairing = try joining ? Pairing.join(code) : Pairing.create(server: server, token: token)
+                _ = try await Api.fetchPartner(pairing) // proves that address, token and key work
+                try sharer.pair(pairing, name: String(name.trimmingCharacters(in: .whitespaces).prefix(30)))
+            } catch {
+                problem = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
+struct HomeView: View {
+    let pairing: Pairing
+    @EnvironmentObject private var sharer: Sharer
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+    @State private var partner: Position?
+    @State private var loaded = false
+    @State private var fetchProblem: String?
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var showPairing = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Map(position: $camera) {
+                if let p = partner {
+                    MapCircle(center: p.coordinate, radius: max(p.accuracy, 5))
+                        .foregroundStyle(Color.twoPin.opacity(0.18))
+                    Marker(p.name, systemImage: "person.fill", coordinate: p.coordinate)
+                        .tint(Color.twoPin)
+                }
+            }
+            List {
+                TimelineView(.periodic(from: .now, by: 15)) { context in partnerRow(now: context.date) }
+                Section {
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        Toggle(isOn: Binding(get: { sharer.sharing }, set: { sharer.setSharing($0) })) {
+                            Text("Share my location")
+                            Text(sentText(now: context.date))
+                        }
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Send every")
+                        Picker("Send every", selection: Binding(get: { sharer.interval }, set: { sharer.setInterval($0) })) {
+                            ForEach(Sharer.intervals, id: \.self) { Text("\($0) min").tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    if let problem = sharer.problem { Text(problem).foregroundStyle(.red) }
+                    if sharer.sharing, let missing {
+                        Text(missing).foregroundStyle(.red)
+                        Button("Open Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
+                    }
+                }
+                Button("Pairing") { showPairing = true }
+            }
+            .frame(maxHeight: 400)
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
+        .confirmationDialog("Pairing", isPresented: $showPairing, titleVisibility: .visible) {
+            if pairing.role == "a" {
+                Button("Copy pairing code") {
+                    // Stays on this phone and disappears from the clipboard after ten minutes.
+                    UIPasteboard.general.setItems(
+                        [[UTType.plainText.identifier: pairing.code()]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)]
+                    )
+                }
+            }
+            Button("Unpair", role: .destructive) { sharer.unpair() }
+        } message: {
+            Text(pairing.role == "a"
+                ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations, so send it privately and delete the message afterwards."
+                : "This phone joined with a pairing code. Unpair to use a different one.")
+        }
+    }
+
+    private func partnerRow(now: Date) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(partner?.name ?? "Other phone").font(.title3.bold())
+                if let p = partner {
+                    Text("\(ago(p.date, now)) · within \(Int(p.accuracy)) m · every \(p.everyMinutes) min")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if now.timeIntervalSince(p.date) > Double(p.everyMinutes * 120 + 60) {
+                        Text("Update overdue: phone may be off or offline").font(.subheadline).foregroundStyle(.red)
+                    }
+                } else {
+                    Text(loaded ? "Not sharing right now" : "Loading…").font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let fetchProblem { Text(fetchProblem).font(.subheadline).foregroundStyle(.red) }
+            }
+            Spacer()
+            if let p = partner {
+                Button("Directions") {
+                    let item = MKMapItem(placemark: MKPlacemark(coordinate: p.coordinate))
+                    item.name = p.name
+                    item.openInMaps()
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func sentText(now: Date) -> String {
+        if !sharer.sharing { return "Off" }
+        guard let sent = sharer.lastSent else { return "Waiting for the first position" }
+        return "Last sent \(ago(sent, now))"
+    }
+
+    private var missing: String? {
+        switch sharer.authorization {
+        case .authorizedAlways: sharer.precise ? nil : "Switch on Precise Location in Settings."
+        case .notDetermined: nil
+        case .authorizedWhenInUse: "Set Location to \"Always\" so sharing can resume by itself."
+        default: "Location is not allowed. Set it to \"Always\"."
+        }
+    }
+
+    private func refresh() async {
+        do {
+            let new = try await Api.fetchPartner(pairing)
+            loaded = true
+            fetchProblem = nil
+            // Ignore anything older than what is already on screen.
+            if let new, let old = partner, new.time < old.time { return }
+            if let new, new.lat != partner?.lat || new.lon != partner?.lon {
+                withAnimation {
+                    camera = .region(MKCoordinateRegion(center: new.coordinate, latitudinalMeters: 1500, longitudinalMeters: 1500))
+                }
+            }
+            partner = new
+        } catch {
+            if !Task.isCancelled { fetchProblem = "Could not refresh: \(error.localizedDescription)" }
+        }
+    }
+}
+
+private func ago(_ date: Date, _ now: Date) -> String {
+    if now.timeIntervalSince(date) < 60 { return "just now" }
+    let f = RelativeDateTimeFormatter()
+    f.unitsStyle = .short
+    return f.localizedString(for: date, relativeTo: now)
+}
+
+private extension Position {
+    var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
+    var date: Date { Date(timeIntervalSince1970: Double(time)) }
+}
+
+extension Color {
+    static let twoPin = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.35, green: 0.82, blue: 0.77, alpha: 1)
+            : UIColor(red: 0.04, green: 0.48, blue: 0.46, alpha: 1)
+    })
+}
+
+private extension View {
+    func plainInput() -> some View { textInputAutocapitalization(.never).autocorrectionDisabled() }
+}
