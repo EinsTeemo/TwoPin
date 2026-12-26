@@ -180,20 +180,27 @@ struct HomeView: View {
 
     private func partnerRow(now: Date) -> some View {
         HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(partner?.name ?? "Other phone").font(.title3.bold())
-                if let p = partner {
-                    Text("\(ago(p.date, now)) · within \(Int(p.accuracy)) m · \(p.rhythm)")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    if p.isOverdue(at: now) {
-                        Text("Update overdue: phone may be off or offline").font(.subheadline).foregroundStyle(.red)
+            Button {
+                if let p = partner { center(on: p) }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(partner?.name ?? "Other phone").font(.title3.bold())
+                    if let p = partner {
+                        Text("\(ago(p.date, now)) · within \(Int(p.accuracy)) m · \(p.rhythm)")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        if p.isOverdue(at: now) {
+                            Text("Update overdue: phone may be off or offline").font(.subheadline).foregroundStyle(.red)
+                        }
+                    } else {
+                        Text(loaded ? "Not sharing right now" : "Loading…").font(.subheadline).foregroundStyle(.secondary)
                     }
-                } else {
-                    Text(loaded ? "Not sharing right now" : "Loading…").font(.subheadline).foregroundStyle(.secondary)
+                    if let fetchProblem { Text(fetchProblem).font(.subheadline).foregroundStyle(.red) }
                 }
-                if let fetchProblem { Text(fetchProblem).font(.subheadline).foregroundStyle(.red) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            Spacer()
+            .buttonStyle(.plain)
+            .accessibilityHint("Centers the map")
             if let p = partner {
                 Button("Directions") {
                     let item = MKMapItem(placemark: MKPlacemark(coordinate: p.coordinate))
@@ -227,6 +234,12 @@ struct HomeView: View {
         }
     }
 
+    private func center(on p: Position) {
+        withAnimation {
+            camera = .region(MKCoordinateRegion(center: p.coordinate, latitudinalMeters: 1500, longitudinalMeters: 1500))
+        }
+    }
+
     private func refresh() async {
         do {
             let new = try await Api.fetchPartner(pairing)
@@ -235,9 +248,7 @@ struct HomeView: View {
             // Ignore anything older than what is already on screen.
             if let new, let old = partner, new.time < old.time { return }
             if let new, new.lat != partner?.lat || new.lon != partner?.lon {
-                withAnimation {
-                    camera = .region(MKCoordinateRegion(center: new.coordinate, latitudinalMeters: 1500, longitudinalMeters: 1500))
-                }
+                center(on: new)
             }
             if new != partner { WidgetCenter.shared.reloadAllTimelines() }
             partner = new
