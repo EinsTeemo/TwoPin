@@ -26,9 +26,9 @@ import org.maplibre.geojson.Point
 
 const val MAP_STYLE = "https://tiles.openfreemap.org/styles/liberty"
 
-/** OpenStreetMap map (tiles from openfreemap.org, no account or API key). */
+/** OpenStreetMap map (tiles from openfreemap.org, no account or API key). Centers again whenever [centered] changes. */
 @Composable
-fun PartnerMap(partner: Position?, modifier: Modifier) {
+fun PartnerMap(partner: Position?, centered: Int, modifier: Modifier) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -63,7 +63,7 @@ fun PartnerMap(partner: Position?, modifier: Modifier) {
         }
     }
 
-    LaunchedEffect(partner?.lat, partner?.lon, style) {
+    LaunchedEffect(partner?.lat, partner?.lon, style, centered) {
         val s = style ?: return@LaunchedEffect
         if (partner == null) {
             s.removeLayer("partner")

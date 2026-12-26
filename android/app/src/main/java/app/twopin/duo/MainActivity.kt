@@ -20,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -167,6 +168,7 @@ private fun HomeScreen(state: AppState) {
     var fetchProblem by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     var resumes by remember { mutableIntStateOf(0) }
+    var centered by remember { mutableIntStateOf(0) }
     var updating by remember { mutableStateOf(false) }
     var showPairing by rememberSaveable { mutableStateOf(false) }
 
@@ -243,7 +245,7 @@ private fun HomeScreen(state: AppState) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        PartnerMap(partner, Modifier.fillMaxWidth().weight(1f))
+        PartnerMap(partner, centered, Modifier.fillMaxWidth().weight(1f))
         Column(
             Modifier.fillMaxWidth().weight(1.25f).verticalScroll(rememberScrollState())
                 .navigationBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp),
@@ -251,7 +253,9 @@ private fun HomeScreen(state: AppState) {
         ) {
             val p = partner
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+                Column(
+                    Modifier.weight(1f).clickable(enabled = p != null, onClickLabel = "Center the map") { centered++ },
+                ) {
                     Text(p?.name ?: "Other phone", style = MaterialTheme.typography.titleLarge)
                     Text(
                         when {
