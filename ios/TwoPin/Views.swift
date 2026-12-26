@@ -82,21 +82,25 @@ struct HomeView: View {
         }
     }
 
-    /// The map above the settings. On the inner display of an iPhone Duo they share the space, side by side
-    /// or one above the other, and stay clear of the fold.
+    /// The map above the settings. On the inner display of an iPhone Duo held wide, the settings are on the left
+    /// and the map fills the right, running under the status bar. Both stay clear of the fold.
     @ViewBuilder private var panes: some View {
         if width == .regular, #available(iOS 27.1, *) {
-            ArrangementView {
-                map
-            } secondary: {
-                settings.contentMargins(.leading, 16, for: .scrollContent)
+            GeometryReader { space in
+                let wide = space.size.width > space.size.height
+                ArrangementView {
+                    if wide { settings } else { map }
+                } secondary: {
+                    if wide { map } else { settings }
+                }
+                .arrangementViewStyle(.split)
             }
-            .arrangementViewStyle(.split)
             .background(Color(uiColor: .systemGroupedBackground)) // shows along the fold
         } else {
             VStack(spacing: 0) {
                 map
                 settings.frame(maxHeight: 400)
+                    .ignoresSafeArea(.container, edges: .trailing) // the iPhone Duo's status bar is up on the map
             }
         }
     }
@@ -171,6 +175,7 @@ struct HomeView: View {
                         : "This phone joined with a pairing code. Unpair to use a different one.")
                 }
         }
+        .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
     private func partnerRow(now: Date) -> some View {

@@ -74,7 +74,7 @@ With a free Apple Account the app stops opening after 7 days, and you have to pr
 3. On the other phone choose **I have a code** and paste it.
 4. Switch on **Share my location** on both phones. On the iPhone, allow "While Using", then "Always", and keep Precise Location on.
 
-On the inner display of an iPhone Duo (iOS 27.1 or later), the map and the settings sit side by side and stay clear of the fold.
+On the inner display of an iPhone Duo (iOS 27.1 or later), the settings are on the left and the map fills the right, up to the edge behind the status bar. Both stay clear of the fold.
 
 ## 5. Widget
 
