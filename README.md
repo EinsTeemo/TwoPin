@@ -52,7 +52,7 @@ You need a (sub)domain that points to the server, for example `loc.example.com`.
 
 ## 2. iPhone
 
-1. Open `ios/TwoPin.xcodeproj` in Xcode.
+1. Open `ios/TwoPin.xcodeproj` in Xcode 27.1 or later. The app itself runs on iOS 17 or later.
 2. Xcode menu > Settings > Accounts > add your Apple Account.
 3. Connect the iPhone by cable, unlock it and tap Trust.
 4. In Xcode, click TwoPin at the top of the left column, then the TwoPin target > Signing & Capabilities. Choose your team, then do the same for the TwoPinWidget target. If Xcode says the bundle identifier is taken, change `app.twopin.duo` to something of your own in both targets. The widget's must be the app's plus `.widget`.
@@ -73,6 +73,8 @@ With a free Apple Account the app stops opening after 7 days, and you have to pr
 2. Tap **Pairing > Copy code** and send it to the other phone through a private messenger. Delete the message afterwards: whoever has the code can see both locations.
 3. On the other phone choose **I have a code** and paste it.
 4. Switch on **Share my location** on both phones. On the iPhone, allow "While Using", then "Always", and keep Precise Location on.
+
+On the inner display of an iPhone Duo (iOS 27.1 or later), the map and the settings sit side by side and stay clear of the fold.
 
 ## 5. Widget
 

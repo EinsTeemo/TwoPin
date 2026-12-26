@@ -62,6 +62,7 @@ struct HomeView: View {
     @EnvironmentObject private var sharer: Sharer
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
+    @Environment(\.horizontalSizeClass) private var width
     @State private var partner: Position?
     @State private var loaded = false
     @State private var fetchProblem: String?
@@ -70,59 +71,7 @@ struct HomeView: View {
     @State private var showPairing = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            Map(position: $camera) {
-                if let p = partner {
-                    MapCircle(center: p.coordinate, radius: max(p.accuracy, 5))
-                        .foregroundStyle(Color.twoPin.opacity(0.18))
-                    Marker(p.name, systemImage: "person.fill", coordinate: p.coordinate)
-                        .tint(Color.twoPin)
-                }
-            }
-            List {
-                Section {
-                    TimelineView(.periodic(from: .now, by: 15)) { context in partnerRow(now: context.date) }
-                    Button(refreshing || sharer.updating ? "Updating…" : "Update now") {
-                        sharer.updateNow()
-                        Task {
-                            refreshing = true
-                            await refresh()
-                            refreshing = false
-                        }
-                    }
-                    .disabled(refreshing || sharer.updating)
-                }
-                Section {
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        Toggle(isOn: Binding(get: { sharer.sharing }, set: { sharer.setSharing($0) })) {
-                            Text("Share my location")
-                            Text(sentText(now: context.date))
-                        }
-                    }
-                    Toggle(isOn: Binding(get: { sharer.saver }, set: { sharer.setSaver($0) })) {
-                        Text("Battery saver")
-                        Text("Sends when you move about 500 m or open TwoPin, not at fixed times")
-                    }
-                    if !sharer.saver {
-                        VStack(alignment: .leading) {
-                            Text("Send every")
-                            Picker("Send every", selection: Binding(get: { sharer.interval }, set: { sharer.setInterval($0) })) {
-                                ForEach(Sharer.intervals, id: \.self) { Text("\($0) min").tag($0) }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                        }
-                    }
-                    if let problem = sharer.problem { Text(problem).foregroundStyle(.red) }
-                    if sharer.sharing, let missing {
-                        Text(missing).foregroundStyle(.red)
-                        Button("Open Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
-                    }
-                }
-                Button("Pairing") { showPairing = true }
-            }
-            .frame(maxHeight: 400)
-        }
+        panes
         .task(id: phase) {
             guard phase == .active else { return }
             sharer.opened()
@@ -131,21 +80,96 @@ struct HomeView: View {
                 try? await Task.sleep(for: .seconds(20))
             }
         }
-        .confirmationDialog("Pairing", isPresented: $showPairing, titleVisibility: .visible) {
-            if pairing.role == "a" {
-                Button("Copy pairing code") {
-                    // Stays on this phone and disappears from the clipboard after ten minutes.
-                    UIPasteboard.general.setItems(
-                        [[UTType.plainText.identifier: pairing.code()]],
-                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)]
-                    )
+    }
+
+    /// The map above the settings. On the inner display of an iPhone Duo they share the space, side by side
+    /// or one above the other, and stay clear of the fold.
+    @ViewBuilder private var panes: some View {
+        if width == .regular, #available(iOS 27.1, *) {
+            ArrangementView {
+                map
+            } secondary: {
+                settings.contentMargins(.leading, 16, for: .scrollContent)
+            }
+            .arrangementViewStyle(.split)
+            .background(Color(uiColor: .systemGroupedBackground)) // shows along the fold
+        } else {
+            VStack(spacing: 0) {
+                map
+                settings.frame(maxHeight: 400)
+            }
+        }
+    }
+
+    private var map: some View {
+        Map(position: $camera) {
+            if let p = partner {
+                MapCircle(center: p.coordinate, radius: max(p.accuracy, 5))
+                    .foregroundStyle(Color.twoPin.opacity(0.18))
+                Marker(p.name, systemImage: "person.fill", coordinate: p.coordinate)
+                    .tint(Color.twoPin)
+            }
+        }
+    }
+
+    private var settings: some View {
+        List {
+            Section {
+                TimelineView(.periodic(from: .now, by: 15)) { context in partnerRow(now: context.date) }
+                Button(refreshing || sharer.updating ? "Updating…" : "Update now") {
+                    sharer.updateNow()
+                    Task {
+                        refreshing = true
+                        await refresh()
+                        refreshing = false
+                    }
+                }
+                .disabled(refreshing || sharer.updating)
+            }
+            Section {
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    Toggle(isOn: Binding(get: { sharer.sharing }, set: { sharer.setSharing($0) })) {
+                        Text("Share my location")
+                        Text(sentText(now: context.date))
+                    }
+                }
+                Toggle(isOn: Binding(get: { sharer.saver }, set: { sharer.setSaver($0) })) {
+                    Text("Battery saver")
+                    Text("Sends when you move about 500 m or open TwoPin, not at fixed times")
+                }
+                if !sharer.saver {
+                    VStack(alignment: .leading) {
+                        Text("Send every")
+                        Picker("Send every", selection: Binding(get: { sharer.interval }, set: { sharer.setInterval($0) })) {
+                            ForEach(Sharer.intervals, id: \.self) { Text("\($0) min").tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                }
+                if let problem = sharer.problem { Text(problem).foregroundStyle(.red) }
+                if sharer.sharing, let missing {
+                    Text(missing).foregroundStyle(.red)
+                    Button("Open Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
                 }
             }
-            Button("Unpair", role: .destructive) { sharer.unpair() }
-        } message: {
-            Text(pairing.role == "a"
-                ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations, so send it privately and delete the message afterwards."
-                : "This phone joined with a pairing code. Unpair to use a different one.")
+            Button("Pairing") { showPairing = true }
+                .confirmationDialog("Pairing", isPresented: $showPairing, titleVisibility: .visible) {
+                    if pairing.role == "a" {
+                        Button("Copy pairing code") {
+                            // Stays on this phone and disappears from the clipboard after ten minutes.
+                            UIPasteboard.general.setItems(
+                                [[UTType.plainText.identifier: pairing.code()]],
+                                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)]
+                            )
+                        }
+                    }
+                    Button("Unpair", role: .destructive) { sharer.unpair() }
+                } message: {
+                    Text(pairing.role == "a"
+                        ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations, so send it privately and delete the message afterwards."
+                        : "This phone joined with a pairing code. Unpair to use a different one.")
+                }
         }
     }
 
