@@ -2,6 +2,8 @@
 
 Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval.
 
+> **Disclaimer:** This tool has been fully written by AI. It has not had an independent code or security review. Use it at your own risk.
+
 - `server/`: small relay for your Linux server (Python, no extra packages)
 - `android/`: Android app (Kotlin). Open this folder in Android Studio.
 - `ios/`: iPhone app (Swift). Open `TwoPin.xcodeproj` in Xcode.
