@@ -137,7 +137,7 @@ class PartnerWidget : AppWidgetProvider() {
                 v.setViewVisibility(R.id.map, View.GONE)
                 return v
             }
-            val overdue = System.currentTimeMillis() / 1000 - p.time > p.everyMinutes * 120 + 60
+            val overdue = p.isOverdue(System.currentTimeMillis() / 1000)
             v.setTextViewText(R.id.name, p.name)
             v.setViewVisibility(R.id.seen, View.VISIBLE)
             v.setTextViewText(R.id.seen, "${note?.let { "$it ·" } ?: "Seen"} ${seen(context, p.time * 1000)}")

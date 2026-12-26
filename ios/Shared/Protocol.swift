@@ -62,7 +62,7 @@ struct Position: Codable, Equatable {
     var lon: Double
     var accuracy: Double
     var time: Int
-    var everyMinutes: Int
+    var everyMinutes: Int // 0 means battery saver: sent on movement, not at fixed times
 
     enum CodingKeys: String, CodingKey {
         case name, lat, lon, accuracy = "acc", time = "ts", everyMinutes = "every"

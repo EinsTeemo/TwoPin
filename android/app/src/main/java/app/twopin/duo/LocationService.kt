@@ -123,7 +123,7 @@ class LocationService : Service() {
         if (!hasLocationPermission(this)) throw IOException("Location permission is missing")
         val request = CurrentLocationRequest.Builder()
             .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-            .setMaxUpdateAgeMillis(20_000)
+            .setMaxUpdateAgeMillis(5_000)
             .setDurationMillis(40_000)
             .build()
         return suspendCancellableCoroutine { cont ->

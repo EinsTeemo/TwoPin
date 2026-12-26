@@ -64,8 +64,12 @@ data class Position(
     val lon: Double,
     val accuracy: Double,
     val time: Long,
+    /** 0 means battery saver on an iPhone: sent on movement, not at fixed times. */
     val everyMinutes: Int,
-)
+) {
+    /** True once about two updates in a row are missing. */
+    fun isOverdue(now: Long) = everyMinutes > 0 && now - time > everyMinutes * 120 + 60
+}
 
 /** AES-256-GCM, laid out as base64(nonce 12 | ciphertext | tag 16). */
 object Sealed {

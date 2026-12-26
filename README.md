@@ -1,6 +1,6 @@
 # TwoPin
 
-Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval.
+Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval. The iPhone also has an optional Battery saver.
 
 > **Disclaimer:** This tool has been fully written by AI. It has not had an independent code or security review. Use it at your own risk.
 
@@ -83,11 +83,28 @@ The widget shows the other phone on a small map, with the name and the time of t
 
 The iPhone hides the widget's content while it is locked.
 
+## 6. Update now and Battery saver
+
+**Update now** (both apps) sends this phone's position right away if it is sharing, and gets the newest position of the other phone. It cannot make the other phone take a new position.
+
+**Battery saver** (iPhone only, off by default) replaces the fixed interval. The iPhone closes its permanent location session and sends a position:
+
+- when you open TwoPin,
+- after it has moved about 500 m, at most about every five minutes,
+- when a TwoPin widget refreshes, if iOS gives the widget the location. It does so only for a short time after the widget was visible.
+
+Before you switch it on:
+
+- Install version 1.2 or later on both phones. Older versions show "every 0 min" and a wrong overdue warning.
+- On the iPhone, set Settings > Privacy & Security > Location Services > TwoPin to "Always" and keep Settings > General > Background App Refresh on.
+- Short moves can be missed. The other phone shows "updates on movement" and gives no overdue warning, so check the time of the position.
+- The server forgets a position after 24 hours. If the iPhone sent nothing for a day, the other phone shows "Not sharing right now".
+
 ## Good to know
 
 - Do not swipe the iPhone app away in the app switcher. That ends it, and updates may stay away until you open it again.
 - After an iPhone restart, sharing resumes once the phone has been unlocked and has moved a fair distance, or when you open the app.
-- The iPhone keeps a location session open between updates, because iOS has no exact timer for apps. The location indicator stays visible and it uses extra battery.
+- Without Battery saver, the iPhone keeps a location session open between updates, because iOS has no exact timer for apps. The location indicator stays visible and it uses extra battery.
 - Without a connection, a position is skipped and the next one is sent as usual. The other phone marks updates as overdue after about two missed intervals.
 - To rebuild the APK: in `android/`, run `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew assembleRelease`. Android only installs an update that was signed on the same computer as the version already on the phone. Otherwise, uninstall the old version first and pair again.
 

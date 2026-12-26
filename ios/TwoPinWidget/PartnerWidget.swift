@@ -51,12 +51,14 @@ struct Provider: TimelineProvider {
         let size = context.displaySize
         Task {
             // iOS decides when it really happens, usually every 15 to 60 minutes.
+            async let sent: Void = OwnPosition.sendIfAllowed()
             let entry = await load(size)
+            await sent
             var entries = [entry]
             // Turns the time red once updates are missing, even if iOS does not refresh by then.
-            if let p = entry.position, !p.isOverdue(at: entry.date) {
+            if let from = entry.position?.overdueFrom, from > entry.date {
                 var late = entry
-                late.date = p.date.addingTimeInterval(Double(p.everyMinutes * 120 + 61))
+                late.date = from
                 entries.append(late)
             }
             completion(Timeline(entries: entries, policy: .after(Date().addingTimeInterval(15 * 60))))

@@ -8,6 +8,9 @@ import WidgetKit
 ///
 /// iOS has no "run every X minutes" for apps. The dependable way is to keep a location session
 /// open, which keeps the app awake in the background, and to take a precise fix when one is due.
+///
+/// Battery saver closes that session. iOS then wakes the app after it moved about 500 m, and one fix is
+/// sent. Opening the app sends one too, and so does the widget when iOS refreshes it.
 @MainActor
 final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     static let shared = Sharer()
@@ -17,6 +20,9 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
     @Published private(set) var name: String
     @Published private(set) var interval: Int
     @Published private(set) var sharing: Bool
+    @Published private(set) var saver: Bool
+    /// True from the start of a fix until it was sent or failed.
+    @Published private(set) var updating = false
     @Published private(set) var lastSent: Date?
     @Published var problem: String?
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
@@ -29,15 +35,18 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
     private var nextDue = Date.distantPast
     private var fixDeadline: Date?
     private var bestFix: CLLocation?
+    private var lastFixEnd = Date.distantPast
 
     private override init() {
         pairing = Vault.load()
         name = defaults.string(forKey: "name") ?? ""
         interval = defaults.object(forKey: "interval") as? Int ?? 10
         sharing = defaults.bool(forKey: "sharing")
+        saver = defaults.bool(forKey: "saver")
         lastSent = defaults.object(forKey: "lastSent") as? Date
         super.init()
         if let pairing { Vault.shareWithWidget(pairing) }
+        updateWidgetSender()
         manager.delegate = self
         authorization = manager.authorizationStatus
         precise = manager.accuracyAuthorization == .fullAccuracy
@@ -69,10 +78,34 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
         if sharing { sendNow() }
     }
 
+    func setSaver(_ on: Bool) {
+        guard on != saver else { return }
+        saver = on
+        defaults.set(on, forKey: "saver")
+        updateWidgetSender()
+        guard sharing else { return }
+        resume()
+        sendNow()
+    }
+
+    func updateNow() {
+        guard sharing else { return }
+        problem = nil
+        sendNow()
+    }
+
+    /// Called whenever the app comes to the screen.
+    func opened() {
+        if sharing, saver, -(lastSent ?? .distantPast).timeIntervalSinceNow > 60 { sendNow() }
+    }
+
+    private func updateWidgetSender() { Vault.widgetSender = sharing && saver && pairing != nil ? name : nil }
+
     func setSharing(_ on: Bool) {
         sharing = on
         problem = nil
         defaults.set(on, forKey: "sharing")
+        updateWidgetSender()
         if on {
             resume()
             sendNow()
@@ -80,6 +113,7 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
             timer?.invalidate()
             timer = nil
             fixDeadline = nil
+            updating = false
             manager.stopUpdatingLocation()
             manager.stopMonitoringSignificantLocationChanges()
             guard let pairing else { return }
@@ -111,10 +145,13 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
         manager.pausesLocationUpdatesAutomatically = false
         // Since iOS 16.4 apps get suspended with a distance filter or an accuracy coarser than 100 m.
         manager.distanceFilter = kCLDistanceFilterNone
-        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         manager.showsBackgroundLocationIndicator = true
-        manager.startUpdatingLocation()
-        // Lets iOS relaunch the app after it was closed for memory or after a restart, once the phone moves.
+        if fixDeadline == nil {
+            manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+            if saver { manager.stopUpdatingLocation() } else { manager.startUpdatingLocation() }
+        }
+        // Wakes the app in battery saver mode. Also lets iOS relaunch it after it was closed for memory
+        // or after a restart, once the phone moves.
         manager.startMonitoringSignificantLocationChanges()
         if timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
@@ -125,8 +162,16 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
     }
 
     private func sendNow() {
+        guard fixDeadline == nil else {
+            scheduleNext() // a fix is already on its way
+            return
+        }
         nextDue = .distantPast
         tick()
+    }
+
+    private func scheduleNext() {
+        nextDue = saver ? .distantFuture : Date().addingTimeInterval(Double(interval) * 60)
     }
 
     private func tick() {
@@ -134,29 +179,36 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
         if let deadline = fixDeadline {
             if Date() >= deadline { finishFix() }
         } else if Date() >= nextDue {
-            nextDue = Date().addingTimeInterval(Double(interval) * 60)
+            scheduleNext()
             bestFix = nil
+            updating = true
             fixDeadline = Date().addingTimeInterval(25)
             manager.desiredAccuracy = kCLLocationAccuracyBest
+            if saver { manager.startUpdatingLocation() }
         }
     }
 
     private func finishFix() {
+        // Keeps the app awake for the upload after the location session ends.
+        let task = UIApplication.shared.beginBackgroundTask()
         fixDeadline = nil
+        lastFixEnd = Date()
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        if saver { manager.stopUpdatingLocation() }
         guard let fix = bestFix, let pairing else {
             failed("No location found. Is location switched on?")
+            UIApplication.shared.endBackgroundTask(task)
             return
         }
         let position = Position(
             name: name, lat: fix.coordinate.latitude, lon: fix.coordinate.longitude,
-            accuracy: fix.horizontalAccuracy, time: Int(fix.timestamp.timeIntervalSince1970), everyMinutes: interval
+            accuracy: fix.horizontalAccuracy, time: Int(fix.timestamp.timeIntervalSince1970), everyMinutes: saver ? 0 : interval
         )
-        let task = UIApplication.shared.beginBackgroundTask()
         Task {
             do {
                 try await Api.send(position, pairing: pairing)
                 log.info("Position sent")
+                updating = false
                 if sharing {
                     lastSent = Date()
                     defaults.set(lastSent, forKey: "lastSent")
@@ -172,6 +224,7 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
     }
 
     private func failed(_ text: String) {
+        updating = false
         guard sharing else { return }
         log.error("Send failed")
         problem = text
@@ -179,6 +232,8 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        // In battery saver mode a location without a running fix means that the phone has moved.
+        if saver, fixDeadline == nil, -lastFixEnd.timeIntervalSinceNow > 60 { nextDue = .distantPast }
         tick()
         guard fixDeadline != nil else { return }
         for l in locations where l.horizontalAccuracy >= 0 && -l.timestamp.timeIntervalSinceNow < 20 {

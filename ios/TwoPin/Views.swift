@@ -65,6 +65,7 @@ struct HomeView: View {
     @State private var partner: Position?
     @State private var loaded = false
     @State private var fetchProblem: String?
+    @State private var refreshing = false
     @State private var camera: MapCameraPosition = .automatic
     @State private var showPairing = false
 
@@ -79,7 +80,18 @@ struct HomeView: View {
                 }
             }
             List {
-                TimelineView(.periodic(from: .now, by: 15)) { context in partnerRow(now: context.date) }
+                Section {
+                    TimelineView(.periodic(from: .now, by: 15)) { context in partnerRow(now: context.date) }
+                    Button(refreshing || sharer.updating ? "Updating…" : "Update now") {
+                        sharer.updateNow()
+                        Task {
+                            refreshing = true
+                            await refresh()
+                            refreshing = false
+                        }
+                    }
+                    .disabled(refreshing || sharer.updating)
+                }
                 Section {
                     TimelineView(.periodic(from: .now, by: 15)) { context in
                         Toggle(isOn: Binding(get: { sharer.sharing }, set: { sharer.setSharing($0) })) {
@@ -87,13 +99,19 @@ struct HomeView: View {
                             Text(sentText(now: context.date))
                         }
                     }
-                    VStack(alignment: .leading) {
-                        Text("Send every")
-                        Picker("Send every", selection: Binding(get: { sharer.interval }, set: { sharer.setInterval($0) })) {
-                            ForEach(Sharer.intervals, id: \.self) { Text("\($0) min").tag($0) }
+                    Toggle(isOn: Binding(get: { sharer.saver }, set: { sharer.setSaver($0) })) {
+                        Text("Battery saver")
+                        Text("Sends when you move about 500 m or open TwoPin, not at fixed times")
+                    }
+                    if !sharer.saver {
+                        VStack(alignment: .leading) {
+                            Text("Send every")
+                            Picker("Send every", selection: Binding(get: { sharer.interval }, set: { sharer.setInterval($0) })) {
+                                ForEach(Sharer.intervals, id: \.self) { Text("\($0) min").tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
                     }
                     if let problem = sharer.problem { Text(problem).foregroundStyle(.red) }
                     if sharer.sharing, let missing {
@@ -107,6 +125,7 @@ struct HomeView: View {
         }
         .task(id: phase) {
             guard phase == .active else { return }
+            sharer.opened()
             while !Task.isCancelled {
                 await refresh()
                 try? await Task.sleep(for: .seconds(20))
@@ -135,7 +154,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(partner?.name ?? "Other phone").font(.title3.bold())
                 if let p = partner {
-                    Text("\(ago(p.date, now)) · within \(Int(p.accuracy)) m · every \(p.everyMinutes) min")
+                    Text("\(ago(p.date, now)) · within \(Int(p.accuracy)) m · \(p.rhythm)")
                         .font(.subheadline).foregroundStyle(.secondary)
                     if p.isOverdue(at: now) {
                         Text("Update overdue: phone may be off or offline").font(.subheadline).foregroundStyle(.red)
@@ -165,7 +184,14 @@ struct HomeView: View {
 
     private var missing: String? {
         switch sharer.authorization {
-        case .authorizedAlways: sharer.precise ? nil : "Switch on Precise Location in Settings."
+        case .authorizedAlways:
+            if !sharer.precise {
+                "Switch on Precise Location in Settings."
+            } else if sharer.saver, UIApplication.shared.backgroundRefreshStatus != .available {
+                "Battery saver needs Background App Refresh. Switch it on in Settings."
+            } else {
+                nil
+            }
         case .notDetermined: nil
         case .authorizedWhenInUse: "Set Location to \"Always\" so sharing can resume by itself."
         default: "Location is not allowed. Set it to \"Always\"."

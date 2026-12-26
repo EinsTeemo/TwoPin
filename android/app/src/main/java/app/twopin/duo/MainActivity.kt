@@ -33,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -64,7 +65,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,24 +167,29 @@ private fun HomeScreen(state: AppState) {
     var fetchProblem by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     var resumes by remember { mutableIntStateOf(0) }
+    var updating by remember { mutableStateOf(false) }
     var showPairing by rememberSaveable { mutableStateOf(false) }
+
+    suspend fun refresh() {
+        try {
+            val p = Api.fetchPartner(pairing)
+            // Ignore anything older than what is already on screen.
+            if (p == null || p.time >= (partner?.time ?: 0)) partner = p
+            loaded = true
+            fetchProblem = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fetchProblem = "Could not refresh: ${e.message}"
+        }
+        now = System.currentTimeMillis() / 1000
+    }
 
     LaunchedEffect(pairing) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             resumes++
             while (true) {
-                try {
-                    val p = Api.fetchPartner(pairing)
-                    // Ignore anything older than what is already on screen.
-                    if (p == null || p.time >= (partner?.time ?: 0)) partner = p
-                    loaded = true
-                    fetchProblem = null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    fetchProblem = "Could not refresh: ${e.message}"
-                }
-                now = System.currentTimeMillis() / 1000
+                refresh()
                 delay(20_000)
             }
         }
@@ -210,6 +218,30 @@ private fun HomeScreen(state: AppState) {
         }
     }
 
+    /** Sends this phone's position if it is sharing, and gets the newest one of the other phone. */
+    fun updateNow() {
+        updating = true
+        scope.launch {
+            try {
+                val before = Store.state.value.lastSent
+                val sending = Store.state.value.sharing && LocationService.hasLocationPermission(context)
+                if (sending) {
+                    Store.update { it.copy(sendProblem = null) }
+                    LocationService.start(context)
+                }
+                refresh()
+                if (sending) {
+                    withTimeoutOrNull(60_000) {
+                        Store.state.first { it.lastSent != before || it.sendProblem != null || !it.sharing }
+                    }
+                }
+                now = System.currentTimeMillis() / 1000
+            } finally {
+                updating = false
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         PartnerMap(partner, Modifier.fillMaxWidth().weight(1f))
         Column(
@@ -223,18 +255,20 @@ private fun HomeScreen(state: AppState) {
                     Text(p?.name ?: "Other phone", style = MaterialTheme.typography.titleLarge)
                     Text(
                         when {
-                            p != null -> "${ago(p.time, now)} · within ${p.accuracy.toInt()} m · every ${p.everyMinutes} min"
+                            p != null -> "${ago(p.time, now)} · within ${p.accuracy.toInt()} m · " +
+                                if (p.everyMinutes > 0) "every ${p.everyMinutes} min" else "updates on movement"
                             loaded -> "Not sharing right now"
                             else -> "Loading…"
                         },
                     )
-                    if (p != null && now - p.time > p.everyMinutes * 60L * 2 + 60) {
+                    if (p != null && p.isOverdue(now)) {
                         Text("Update overdue: phone may be off or offline", color = MaterialTheme.colorScheme.error)
                     }
                     fetchProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
                 if (p != null) TextButton({ openInMaps(context, p) }) { Text("Directions") }
             }
+            FilledTonalButton(::updateNow, enabled = !updating) { Text(if (updating) "Updating…" else "Update now") }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
