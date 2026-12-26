@@ -7,7 +7,8 @@ Two phones, one iPhone and one Android, send each other their location every 5, 
 - `server/`: small relay for your Linux server (Python, no extra packages)
 - `android/`: Android app (Kotlin). Open this folder in Android Studio.
 - `ios/`: iPhone app (Swift). Open `TwoPin.xcodeproj` in Xcode.
-- `TwoPin-android.apk`: the finished Android app
+
+The finished Android app (`TwoPin-android.apk`) and the source are on the [Releases page](https://github.com/EinsTeemo/TwoPin/releases/latest). There is no ready-made iPhone app, because Apple requires you to sign it with your own account in Xcode.
 
 Positions are encrypted on the phone (AES-256-GCM). The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. It never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened.
 
@@ -62,7 +63,7 @@ With a free Apple Account the app stops opening after 7 days, and you have to pr
 
 ## 3. Android
 
-1. Send `TwoPin-android.apk` to the phone, open it, and allow installing from this source.
+1. On the phone, download `TwoPin-android.apk` from the [Releases page](https://github.com/EinsTeemo/TwoPin/releases/latest), open it, and allow installing from this source.
 2. After switching sharing on, tap every red "Fix" line: location "Allow all the time", and the battery exemption.
 3. Some makers (Samsung, Xiaomi, OnePlus, Huawei) have their own battery manager. If updates stop, set TwoPin to "Unrestricted" or "Never sleeping" there.
 
@@ -79,4 +80,8 @@ With a free Apple Account the app stops opening after 7 days, and you have to pr
 - After an iPhone restart, sharing resumes once the phone has been unlocked and has moved a fair distance, or when you open the app.
 - The iPhone keeps a location session open between updates, because iOS has no exact timer for apps. The location indicator stays visible and it uses extra battery.
 - Without a connection, a position is skipped and the next one is sent as usual. The other phone marks updates as overdue after about two missed intervals.
-- To rebuild the APK: in `android/`, run `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew assembleRelease`. Build on this Mac, or the phone will refuse the update.
+- To rebuild the APK: in `android/`, run `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew assembleRelease`. Android only installs an update that was signed on the same computer as the version already on the phone. Otherwise, uninstall the old version first and pair again.
+
+## License
+
+TwoPin is under the [MIT License](LICENSE). The Android app contains third-party components with their own licenses, listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
