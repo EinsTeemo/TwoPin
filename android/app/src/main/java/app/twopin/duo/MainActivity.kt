@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colors) {
                 Surface(Modifier.fillMaxSize()) {
                     val state by Store.state.collectAsState()
+                    LaunchedEffect(state.pairing) { PartnerWidget.update(applicationContext) }
                     if (state.pairing == null) SetupScreen() else HomeScreen(state)
                 }
             }
@@ -185,6 +186,8 @@ private fun HomeScreen(state: AppState) {
             }
         }
     }
+
+    LaunchedEffect(partner) { if (loaded) PartnerWidget.update(context.applicationContext) }
 
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         resumes++

@@ -1,8 +1,8 @@
 import Combine
 import CoreLocation
 import os
-import Security
 import UIKit
+import WidgetKit
 
 /// Holds the settings and sends one position every X minutes.
 ///
@@ -37,6 +37,7 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
         sharing = defaults.bool(forKey: "sharing")
         lastSent = defaults.object(forKey: "lastSent") as? Date
         super.init()
+        if let pairing { Vault.shareWithWidget(pairing) }
         manager.delegate = self
         authorization = manager.authorizationStatus
         precise = manager.accuracyAuthorization == .fullAccuracy
@@ -49,6 +50,7 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
         pairing = new
         name = newName
         defaults.set(newName, forKey: "name")
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func unpair() {
@@ -57,6 +59,7 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
         pairing = nil
         lastSent = nil
         defaults.removeObject(forKey: "lastSent")
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func setInterval(_ minutes: Int) {
@@ -193,32 +196,4 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
         precise = manager.accuracyAuthorization == .fullAccuracy
         resume()
     }
-}
-
-/// Keeps the pairing in the keychain, readable in the background once the phone was unlocked after a restart.
-enum Vault {
-    private static let query: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: "app.twopin.duo",
-        kSecAttrAccount: "pairing",
-    ]
-
-    static func load() -> Pairing? {
-        var q = query
-        q[kSecReturnData] = true
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return try? JSONDecoder().decode(Pairing.self, from: data)
-    }
-
-    static func save(_ pairing: Pairing) throws {
-        delete()
-        var q = query
-        q[kSecValueData] = try JSONEncoder().encode(pairing)
-        q[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(q as CFDictionary, nil)
-        guard status == errSecSuccess else { throw Problem("Could not save the pairing (\(status))") }
-    }
-
-    static func delete() { SecItemDelete(query as CFDictionary) }
 }

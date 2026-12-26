@@ -2,6 +2,7 @@ import CoreLocation
 import MapKit
 import SwiftUI
 import UniformTypeIdentifiers
+import WidgetKit
 
 struct SetupView: View {
     @EnvironmentObject private var sharer: Sharer
@@ -136,7 +137,7 @@ struct HomeView: View {
                 if let p = partner {
                     Text("\(ago(p.date, now)) · within \(Int(p.accuracy)) m · every \(p.everyMinutes) min")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    if now.timeIntervalSince(p.date) > Double(p.everyMinutes * 120 + 60) {
+                    if p.isOverdue(at: now) {
                         Text("Update overdue: phone may be off or offline").font(.subheadline).foregroundStyle(.red)
                     }
                 } else {
@@ -183,6 +184,7 @@ struct HomeView: View {
                     camera = .region(MKCoordinateRegion(center: new.coordinate, latitudinalMeters: 1500, longitudinalMeters: 1500))
                 }
             }
+            if new != partner { WidgetCenter.shared.reloadAllTimelines() }
             partner = new
         } catch {
             if !Task.isCancelled { fetchProblem = "Could not refresh: \(error.localizedDescription)" }
@@ -195,19 +197,6 @@ private func ago(_ date: Date, _ now: Date) -> String {
     let f = RelativeDateTimeFormatter()
     f.unitsStyle = .short
     return f.localizedString(for: date, relativeTo: now)
-}
-
-private extension Position {
-    var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
-    var date: Date { Date(timeIntervalSince1970: Double(time)) }
-}
-
-extension Color {
-    static let twoPin = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.35, green: 0.82, blue: 0.77, alpha: 1)
-            : UIColor(red: 0.04, green: 0.48, blue: 0.46, alpha: 1)
-    })
 }
 
 private extension View {

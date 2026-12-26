@@ -82,6 +82,7 @@ class LocationService : Service() {
             // Renewed every round so that it can never outlive a hung service.
             wakeLock?.acquire(period + 5 * 60_000L)
             shareOnce()
+            scope.launch { PartnerWidget.update(applicationContext) }
             while (true) {
                 val left = started + period - SystemClock.elapsedRealtime()
                 if (left <= 0) break

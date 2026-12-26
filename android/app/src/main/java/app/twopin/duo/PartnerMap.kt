@@ -24,6 +24,8 @@ import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Point
 
+const val MAP_STYLE = "https://tiles.openfreemap.org/styles/liberty"
+
 /** OpenStreetMap map (tiles from openfreemap.org, no account or API key). */
 @Composable
 fun PartnerMap(partner: Position?, modifier: Modifier) {
@@ -37,7 +39,7 @@ fun PartnerMap(partner: Position?, modifier: Modifier) {
             onCreate(null)
             getMapAsync { m ->
                 map = m
-                m.setStyle("https://tiles.openfreemap.org/styles/liberty") { style = it }
+                m.setStyle(MAP_STYLE) { style = it }
             }
         }
     }

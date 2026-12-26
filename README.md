@@ -55,7 +55,7 @@ You need a (sub)domain that points to the server, for example `loc.example.com`.
 1. Open `ios/TwoPin.xcodeproj` in Xcode.
 2. Xcode menu > Settings > Accounts > add your Apple Account.
 3. Connect the iPhone by cable, unlock it and tap Trust.
-4. In Xcode, click TwoPin at the top of the left column, then the TwoPin target > Signing & Capabilities. Choose your team. If Xcode says the bundle identifier is taken, change `app.twopin.duo` to something of your own.
+4. In Xcode, click TwoPin at the top of the left column, then the TwoPin target > Signing & Capabilities. Choose your team, then do the same for the TwoPinWidget target. If Xcode says the bundle identifier is taken, change `app.twopin.duo` to something of your own in both targets. The widget's must be the app's plus `.widget`.
 5. Choose the iPhone in the device list at the top and press the Run button.
 6. The iPhone may ask for Developer Mode: Settings > Privacy & Security > Developer Mode, then restart. If it reports an untrusted developer: Settings > General > VPN & Device Management > trust your account.
 
@@ -73,6 +73,15 @@ With a free Apple Account the app stops opening after 7 days, and you have to pr
 2. Tap **Pairing > Copy code** and send it to the other phone through a private messenger. Delete the message afterwards: whoever has the code can see both locations.
 3. On the other phone choose **I have a code** and paste it.
 4. Switch on **Share my location** on both phones. On the iPhone, allow "While Using", then "Always", and keep Precise Location on.
+
+## 5. Widget
+
+The widget shows the other phone on a small map, with the name and the time of the position. The time turns red when updates are overdue. The round arrow refreshes it, and a tap anywhere else opens the app.
+
+- **iPhone:** hold an empty spot on the home screen, then Edit > Add Widget, and search for TwoPin. There are three sizes. iOS decides when widgets refresh, usually every 15 to 60 minutes.
+- **Android:** hold an empty spot on the home screen, then Widgets > TwoPin. It refreshes each time this phone sends its own position, or about every 30 minutes while sharing is off.
+
+The iPhone hides the widget's content while it is locked.
 
 ## Good to know
 

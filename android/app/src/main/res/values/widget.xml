@@ -1,0 +1,9 @@
+<resources>
+    <string name="widget_description">Shows where the other phone was last seen</string>
+    <color name="widget_bg">#FFFFFF</color>
+    <color name="widget_empty">#ECEFF0</color>
+    <color name="widget_text">#1B1F20</color>
+    <color name="widget_muted">#5B6466</color>
+    <color name="widget_overdue">#B3261E</color>
+    <color name="widget_accent">#0B7A75</color>
+</resources>
