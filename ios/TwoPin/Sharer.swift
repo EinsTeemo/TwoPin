@@ -64,6 +64,7 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
 
     func unpair() {
         if sharing { setSharing(false) }
+        if let pairing { Chat.shared.forget(pairing) }
         Vault.delete()
         pairing = nil
         lastSent = nil
@@ -176,10 +177,12 @@ final class Sharer: NSObject, ObservableObject, @preconcurrency CLLocationManage
 
     private func tick() {
         guard sharing, timer != nil else { return }
+        Chat.shared.followConversation()
         if let deadline = fixDeadline {
             if Date() >= deadline { finishFix() }
         } else if Date() >= nextDue {
             scheduleNext()
+            Chat.shared.checkInBackground()
             bestFix = nil
             updating = true
             fixDeadline = Date().addingTimeInterval(25)

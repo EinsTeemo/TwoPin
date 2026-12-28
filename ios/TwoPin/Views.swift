@@ -60,6 +60,7 @@ struct SetupView: View {
 struct HomeView: View {
     let pairing: Pairing
     @EnvironmentObject private var sharer: Sharer
+    @EnvironmentObject private var chat: Chat
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var width
@@ -69,9 +70,21 @@ struct HomeView: View {
     @State private var refreshing = false
     @State private var camera: MapCameraPosition = .automatic
     @State private var showPairing = false
+    /// Settings and map are side by side.
+    @State private var wide = false
 
     var body: some View {
         panes
+        // On the inner display of an iPhone Duo held wide, the chat takes the place of the settings instead.
+        .sheet(isPresented: Binding(get: { chat.isOpen && !wide }, set: { if !$0, !wide { chat.isOpen = false } })) {
+            NavigationStack { ChatView(name: partner?.name) }
+                .environmentObject(chat)
+                .tint(Color.twoPin)
+        }
+        .task(id: phase == .background) {
+            guard phase != .background else { return } // goes on behind questions from iOS
+            await chat.follow()
+        }
         .task(id: phase) {
             guard phase == .active else { return }
             sharer.opened()
@@ -87,14 +100,23 @@ struct HomeView: View {
     @ViewBuilder private var panes: some View {
         if width == .regular, #available(iOS 27.1, *) {
             GeometryReader { space in
-                let wide = space.size.width > space.size.height
+                // The keyboard makes the space lower, which must not turn the layout.
+                let wide = space.size.width > space.size.height + space.safeAreaInsets.bottom
                 ArrangementView {
-                    if wide { settings } else { map }
+                    if !wide {
+                        map
+                    } else if chat.isOpen {
+                        NavigationStack { ChatView(name: partner?.name) }
+                    } else {
+                        settings
+                    }
                 } secondary: {
                     if wide { map } else { settings }
                 }
                 .arrangementViewStyle(.split)
+                .onChange(of: wide, initial: true) { self.wide = wide }
             }
+            .onDisappear { wide = false }
             .background(Color(uiColor: .systemGroupedBackground)) // shows along the fold
         } else {
             VStack(spacing: 0) {
@@ -129,6 +151,7 @@ struct HomeView: View {
                     }
                 }
                 .disabled(refreshing || sharer.updating)
+                Button { chat.isOpen = true } label: { LabeledContent("Messages") { if chat.unread > 0 { Text("\(chat.unread) new").bold() } } }
             }
             Section {
                 TimelineView(.periodic(from: .now, by: 15)) { context in
@@ -170,9 +193,9 @@ struct HomeView: View {
                     }
                     Button("Unpair", role: .destructive) { sharer.unpair() }
                 } message: {
-                    Text(pairing.role == "a"
-                        ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations, so send it privately and delete the message afterwards."
-                        : "This phone joined with a pairing code. Unpair to use a different one.")
+                    Text((pairing.role == "a"
+                        ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations and read new messages, so send it privately and delete the message afterwards."
+                        : "This phone joined with a pairing code. Unpair to use a different one.") + "\n\nUnpairing also deletes the messages on this phone.")
                 }
         }
         .contentMargins(.horizontal, 16, for: .scrollContent)

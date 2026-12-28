@@ -1,6 +1,6 @@
 # TwoPin
 
-Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval. The iPhone also has an optional Battery saver.
+Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval. The iPhone also has an optional Battery saver. The two phones can also chat with each other.
 
 > **Disclaimer:** This tool has been fully written by AI. It has not had an independent code or security review. Use it at your own risk.
 
@@ -10,7 +10,7 @@ Two phones, one iPhone and one Android, send each other their location every 5, 
 
 The finished Android app (`TwoPin-android.apk`) and the source are on the [Releases page](https://github.com/EinsTeemo/TwoPin/releases/latest). There is no ready-made iPhone app, because Apple requires you to sign it with your own account in Xcode.
 
-Positions are encrypted on the phone (AES-256-GCM). The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. It never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened.
+Positions and messages are encrypted on the phone (AES-256-GCM). The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. Messages stay in memory only until the other phone has stored them. The server never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened.
 
 ## 1. Linux server
 
@@ -70,7 +70,7 @@ With a free Apple Account the app stops opening after 7 days, and you have to pr
 ## 4. Pair the phones
 
 1. On either phone choose **First phone**, then enter a name, `https://loc.example.com` and the access token.
-2. Tap **Pairing > Copy code** and send it to the other phone through a private messenger. Delete the message afterwards: whoever has the code can see both locations.
+2. Tap **Pairing > Copy code** and send it to the other phone through a private messenger. Delete the message afterwards: whoever has the code can see both locations and read new messages.
 3. On the other phone choose **I have a code** and paste it.
 4. Switch on **Share my location** on both phones. On the iPhone, allow "While Using", then "Always", and keep Precise Location on.
 
@@ -103,6 +103,30 @@ Before you switch it on:
 - On the iPhone, set Settings > Privacy & Security > Location Services > TwoPin to "Always" and keep Settings > General > Background App Refresh on.
 - Short moves can be missed. The other phone shows "updates on movement" and gives no overdue warning, so check the time of the position.
 - The server forgets a position after 24 hours. If the iPhone sent nothing for a day, the other phone shows "Not sharing right now".
+
+## 7. Messages
+
+**Messages** opens the chat. Both phones and the server need version 1.3. To update a server, copy the `server` folder to it again and run `sudo sh install.sh`; the access token and the web server settings stay as they are.
+
+What happens to a message:
+
+1. It is encrypted on your phone and waits in the server's memory. It is never written to the server's disk.
+2. The other phone stores it, sends back an encrypted confirmation and deletes it from the server. Your phone then shows "Delivered".
+3. If the other phone cannot be reached, the server deletes the message after 7 days. If that happens or the server restarts, your phone uploads it again the next time it connects.
+
+When messages arrive:
+
+- **App open, or within ten minutes of the last message while this phone shares its location:** usually within seconds. On the iPhone this does not apply in Battery saver.
+- **Otherwise, while sharing:** together with this phone's next position, so after up to 5 to 20 minutes.
+- **Sharing off (both), or Battery saver (iPhone):** when the system allows a look. On Android that is about every 15 minutes or later. On the iPhone it can take hours, or until you open TwoPin.
+
+There are no push messages, because they would need Google and a paid Apple Developer membership.
+
+Limits of the privacy:
+
+- The server can see when messages are sent and roughly how long they are, but not what they say.
+- All messages use the key from the pairing code. Someone who has the code and also recorded the encrypted traffic could read older messages too. If the code may have leaked, unpair both phones and pair them with a new code.
+- The history is only on the two phones and not in backups. Unpairing, or deleting the app, deletes it. "Delete all" clears it on that phone only.
 
 ## Good to know
 

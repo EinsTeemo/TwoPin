@@ -5,7 +5,11 @@ import Foundation
 
 struct Problem: LocalizedError {
     let text: String
-    init(_ text: String) { self.text = text }
+    let code: Int
+    init(_ text: String, code: Int = 0) {
+        self.text = text
+        self.code = code
+    }
     var errorDescription: String? { text }
 }
 
@@ -69,9 +73,43 @@ struct Position: Codable, Equatable {
     }
 }
 
+/// What travels through the mailbox of the other phone.
+struct Mail: Codable, Equatable {
+    static let text = "text"
+    /// Confirms that the messages in ids are stored on the receiving phone.
+    static let got = "got"
+
+    var kind: String
+    var from: String?
+    var text: String?
+    var ts: Int?
+    var ids: [String]?
+}
+
 /// AES-256-GCM, laid out as base64(nonce 12 | ciphertext | tag 16).
 enum Sealed {
     private static func aad(_ role: String) -> Data { Data("twopin1:\(role)".utf8) }
+
+    /// Bound to sender and id, so the server cannot return a message to its sender or repeat it under a new id.
+    private static func mailAad(_ role: String, _ id: String) -> Data { Data("twopin1:mail:\(role):\(id)".utf8) }
+
+    /// Messages get their own key, separate from the one for positions.
+    private static func mailKey(_ key: Data) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: key), info: Data("twopin1:mail".utf8), outputByteCount: 32
+        )
+    }
+
+    static func sealMail(_ m: Mail, key: Data, role: String, id: String) throws -> String {
+        let box = try AES.GCM.seal(JSONEncoder().encode(m), using: mailKey(key), authenticating: mailAad(role, id))
+        return box.combined!.base64EncodedString()
+    }
+
+    static func openMail(_ blob: String, key: Data, role: String, id: String) throws -> Mail {
+        guard let raw = Data(base64Encoded: blob) else { throw Problem("Damaged data from the server") }
+        let json = try AES.GCM.open(.init(combined: raw), using: mailKey(key), authenticating: mailAad(role, id))
+        return try JSONDecoder().decode(Mail.self, from: json)
+    }
 
     static func seal(_ p: Position, key: Data, role: String) throws -> String {
         let box = try AES.GCM.seal(JSONEncoder().encode(p), using: SymmetricKey(data: key), authenticating: aad(role))
@@ -108,9 +146,43 @@ enum Api {
         _ = try await call(pairing, "DELETE", pairing.role, nil)
     }
 
-    private static func call(_ p: Pairing, _ method: String, _ slot: String, _ body: Data?) async throws -> Data? {
+    struct Mailbox: Decodable {
+        struct Envelope: Decodable { let id: String; let d: String }
+        let e: String
+        let m: [Envelope]
+    }
+    private struct Epoch: Decodable { let e: String }
+
+    /// Answers at once if messages are waiting, otherwise after up to `wait` seconds.
+    static func fetchMail(_ p: Pairing, wait: Int) async throws -> Mailbox {
+        guard let data = try await call(p, "GET", "mail/\(p.role)?wait=\(wait)", nil, timeout: 20 + Double(wait))
+        else { throw Problem(oldServer) }
+        return try JSONDecoder().decode(Mailbox.self, from: data)
+    }
+
+    /// Puts a sealed message into the other phone's mailbox. Returns the epoch of the server.
+    static func putMail(_ p: Pairing, id: String, blob: String) async throws -> String {
+        let data = try await call(p, "PUT", "mail/\(p.partnerRole)/\(id)", JSONEncoder().encode(Body(d: blob)))
+        return try JSONDecoder().decode(Epoch.self, from: data ?? Data()).e
+    }
+
+    /// Removes a message this phone has stored.
+    static func removeMail(_ p: Pairing, id: String) async throws {
+        _ = try await call(p, "DELETE", "mail/\(p.role)/\(id)", nil)
+    }
+
+    static func clearMail(_ p: Pairing) async throws {
+        _ = try await call(p, "DELETE", "mail/\(p.role)", nil)
+        _ = try await call(p, "DELETE", "mail/\(p.partnerRole)", nil)
+    }
+
+    private static let oldServer = "The server needs the update for messages"
+
+    private static func call(
+        _ p: Pairing, _ method: String, _ slot: String, _ body: Data?, timeout: Double = 20
+    ) async throws -> Data? {
         guard let url = URL(string: "\(p.url)/v1/\(slot)") else { throw Problem("The server address is invalid") }
-        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         r.httpMethod = method
         r.httpBody = body
         r.setValue("Bearer \(p.token)", forHTTPHeaderField: "Authorization")
@@ -120,7 +192,9 @@ enum Api {
         case 200: return data
         case 404 where method == "GET": return nil
         case 401: throw Problem("The server rejected the access token")
-        case let code: throw Problem("The server answered with error \(code)")
+        case 404 where slot.hasPrefix("mail/"): throw Problem(oldServer)
+        case 507: throw Problem("Too many messages are waiting for the other phone", code: 507)
+        case let code: throw Problem("The server answered with error \(code)", code: code)
         }
     }
 }

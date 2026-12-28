@@ -20,6 +20,18 @@ class ProtocolTest {
         assertThrows(Exception::class.java) { Sealed.open("AAAA" + blob.drop(4), key, "a") }
     }
 
+    @Test fun mail() {
+        val id = "0123456789abcdef".repeat(2)
+        val text = Mail.Text("Ünal", "Hi \"you\"\n/ 👋🏽", 1_798_274_880)
+        val got = Mail.Got(listOf(id, id))
+        val blob = Sealed.sealMail(text, key, "a", id)
+        assertEquals(text, Sealed.openMail(blob, key, "a", id))
+        assertEquals(got, Sealed.openMail(Sealed.sealMail(got, key, "b", id), key, "b", id))
+        assertThrows(Exception::class.java) { Sealed.openMail(blob, key, "b", id) }
+        assertThrows(Exception::class.java) { Sealed.openMail(blob, key, "a", id.reversed()) }
+        assertThrows(Exception::class.java) { Sealed.open(blob, key, "a") }
+    }
+
     @Test fun pairingCodeRoundTrip() {
         val a = Pairing.create("loc.example.com/", "t".repeat(43))
         val b = Pairing.join(" " + a.code() + "\n")

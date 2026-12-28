@@ -1,10 +1,12 @@
 package app.twopin.duo
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -71,27 +73,71 @@ data class Position(
     fun isOverdue(now: Long) = everyMinutes > 0 && now - time > everyMinutes * 120 + 60
 }
 
+/** What travels through the mailbox of the other phone. */
+sealed interface Mail {
+    data class Text(val from: String, val text: String, val time: Long) : Mail
+
+    /** Confirms that these messages are stored on the receiving phone. */
+    data class Got(val ids: List<String>) : Mail
+}
+
 /** AES-256-GCM, laid out as base64(nonce 12 | ciphertext | tag 16). */
 object Sealed {
     private fun aad(role: String) = "twopin1:$role".toByteArray()
+
+    /** Bound to sender and id, so the server cannot return a message to its sender or repeat it under a new id. */
+    private fun mailAad(role: String, id: String) = "twopin1:mail:$role:$id".toByteArray()
+
+    /** HKDF-SHA256 without salt: messages get their own key, separate from the one for positions. */
+    private fun mailKey(key: ByteArray): ByteArray {
+        fun hmac(k: ByteArray, data: ByteArray) =
+            Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(k, "HmacSHA256")); doFinal(data) }
+        return hmac(hmac(ByteArray(32), key), "twopin1:mail".toByteArray() + 1)
+    }
 
     fun seal(p: Position, key: ByteArray, role: String): String {
         val json = JSONObject()
             .put("name", p.name).put("lat", p.lat).put("lon", p.lon)
             .put("acc", p.accuracy).put("ts", p.time).put("every", p.everyMinutes)
+        return encrypt(json, key, aad(role))
+    }
+
+    fun sealMail(m: Mail, key: ByteArray, role: String, id: String): String {
+        val json = when (m) {
+            is Mail.Text -> JSONObject().put("kind", "text").put("from", m.from).put("text", m.text).put("ts", m.time)
+            is Mail.Got -> JSONObject().put("kind", "got").put("ids", JSONArray(m.ids))
+        }
+        return encrypt(json, mailKey(key), mailAad(role, id))
+    }
+
+    /** Null means a kind of message that this version does not know. */
+    fun openMail(blob: String, key: ByteArray, role: String, id: String): Mail? {
+        val j = decrypt(blob, mailKey(key), mailAad(role, id))
+        return when (j.getString("kind")) {
+            "text" -> Mail.Text(j.getString("from"), j.getString("text"), j.getLong("ts"))
+            "got" -> j.getJSONArray("ids").let { ids -> Mail.Got(List(ids.length()) { ids.getString(it) }) }
+            else -> null
+        }
+    }
+
+    private fun encrypt(json: JSONObject, key: ByteArray, aad: ByteArray): String {
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD(aad(role))
+        cipher.updateAAD(aad)
         return Base64.getEncoder().encodeToString(nonce + cipher.doFinal(json.toString().toByteArray()))
     }
 
-    fun open(blob: String, key: ByteArray, role: String): Position {
+    private fun decrypt(blob: String, key: ByteArray, aad: ByteArray): JSONObject {
         val raw = Base64.getDecoder().decode(blob)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, raw, 0, 12))
-        cipher.updateAAD(aad(role))
-        val j = JSONObject(String(cipher.doFinal(raw, 12, raw.size - 12)))
+        cipher.updateAAD(aad)
+        return JSONObject(String(cipher.doFinal(raw, 12, raw.size - 12)))
+    }
+
+    fun open(blob: String, key: ByteArray, role: String): Position {
+        val j = decrypt(blob, key, aad(role))
         return Position(
             j.getString("name"), j.getDouble("lat"), j.getDouble("lon"),
             j.getDouble("acc"), j.getLong("ts"), j.getInt("every"),

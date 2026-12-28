@@ -71,10 +71,29 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
+    private var chatOpen by mutableStateOf(false)
+
+    /** A tap on a message notification leads straight to the chat. */
+    private fun openChatFrom(intent: Intent) {
+        if (intent.getBooleanExtra(Chat.EXTRA_OPEN, false)) chatOpen = true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openChatFrom(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("chat", chatOpen)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Store.init(this)
+        Chat.init(this)
+        if (savedInstanceState == null) openChatFrom(intent) else chatOpen = savedInstanceState.getBoolean("chat")
         setContent {
             val colors = if (isSystemInDarkTheme()) {
                 darkColorScheme(primary = Color(0xFF5AD1C4), secondaryContainer = Color(0xFF1F4E52))
@@ -85,7 +104,17 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     val state by Store.state.collectAsState()
                     LaunchedEffect(state.pairing) { PartnerWidget.update(applicationContext) }
-                    if (state.pairing == null) SetupScreen() else HomeScreen(state)
+                    val owner = LocalLifecycleOwner.current
+                    LaunchedEffect(state.pairing) {
+                        if (state.pairing == null) return@LaunchedEffect
+                        MailJob.schedule(applicationContext)
+                        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { Chat.follow() }
+                    }
+                    when {
+                        state.pairing == null -> SetupScreen()
+                        chatOpen -> ChatScreen { chatOpen = false }
+                        else -> HomeScreen(state) { chatOpen = true }
+                    }
                 }
             }
         }
@@ -158,7 +187,7 @@ private fun SetupScreen() {
 }
 
 @Composable
-private fun HomeScreen(state: AppState) {
+private fun HomeScreen(state: AppState, openChat: () -> Unit) {
     val context = LocalContext.current
     val pairing = state.pairing ?: return
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -272,7 +301,12 @@ private fun HomeScreen(state: AppState) {
                 }
                 if (p != null) TextButton({ openInMaps(context, p) }) { Text("Directions") }
             }
-            FilledTonalButton(::updateNow, enabled = !updating) { Text(if (updating) "Updating…" else "Update now") }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(::updateNow, enabled = !updating) { Text(if (updating) "Updating…" else "Update now") }
+                val unread = Chat.state.collectAsState().value.unread
+                if (unread > 0) Button(openChat) { Text("Messages ($unread new)") }
+                else FilledTonalButton(openChat) { Text("Messages") }
+            }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -326,12 +360,12 @@ private fun HomeScreen(state: AppState) {
             title = { Text("Pairing") },
             text = {
                 Text(
-                    if (pairing.role == "a") {
+                    (if (pairing.role == "a") {
                         "Copy the pairing code and paste it into TwoPin on the other phone. " +
-                            "Anyone with this code can see both locations, so send it privately and delete the message afterwards."
+                            "Anyone with this code can see both locations and read new messages, so send it privately and delete the message afterwards."
                     } else {
                         "This phone joined with a pairing code. Unpair to use a different one."
-                    },
+                    }) + "\n\nUnpairing also deletes the messages on this phone.",
                 )
             },
             confirmButton = {
@@ -345,6 +379,8 @@ private fun HomeScreen(state: AppState) {
                 TextButton({
                     showPairing = false
                     if (state.sharing) setSharing(false)
+                    Chat.forget(pairing)
+                    MailJob.cancel(context)
                     Store.update { it.copy(pairing = null, lastSent = 0) }
                 }) { Text("Unpair") }
             },
