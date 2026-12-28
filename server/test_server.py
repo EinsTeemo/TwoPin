@@ -1,4 +1,5 @@
 import http.client
+import http.server
 import json
 import threading
 import time
@@ -21,9 +22,9 @@ class ServerTest(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
 
-    def call(self, method, path, body=None, token=TOKEN):
+    def call(self, method, path, body=None, token=TOKEN, topic=None):
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=5)
-        c.request(method, path, body, {"Authorization": "Bearer " + token})
+        c.request(method, path, body, {"Authorization": "Bearer " + token, **({"X-Notify": topic} if topic else {})})
         r = c.getresponse()
         out = r.status, json.loads(r.read())
         c.close()
@@ -60,7 +61,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("PUT", "/v1/mail/b/" + one, '{"d":"QUJD"}'), (200, {"e": t.EPOCH}))
         self.assertEqual(self.call("PUT", "/v1/mail/b/" + two, '{"d":"REVG"}')[0], 200)
         self.assertEqual(self.call("PUT", "/v1/mail/b/" + one, '{"d":"QUJD"}')[0], 200)  # repeated upload
-        self.assertEqual(self.call("GET", "/v1/mail/b?wait=5")[1]["m"], [{"id": one, "d": "QUJD"}, {"id": two, "d": "REVG"}])
+        self.assertEqual(self.call("GET", "/v1/mail/b?wait=5")[1]["m"], [{"id": one, "d": "QUJD", "p": False}, {"id": two, "d": "REVG", "p": False}])
         self.assertEqual(self.call("GET", "/v1/mail/a")[1]["m"], [])
         self.assertEqual(self.call("DELETE", "/v1/mail/b/" + one)[0], 200)
         self.assertEqual([m["id"] for m in self.call("GET", "/v1/mail/b")[1]["m"]], [two])
@@ -82,10 +83,48 @@ class ServerTest(unittest.TestCase):
         for path in ("/v1/mail/c", "/v1/mail/a/short", "/v1/mail/a?wait=-1"):
             self.assertEqual(self.call("GET", path)[0], 404)
         for i in range(t.MAIL_COUNT):
-            t.mail["a"]["%032x" % i] = ("QUJD", time.monotonic())
+            t.mail["a"]["%032x" % i] = ("QUJD", time.monotonic(), False)
         self.assertEqual(self.call("PUT", key, '{"d":"QUJD"}')[0], 507)
-        t.mail["a"]["0" * 32] = ("QUJD", time.monotonic() - t.MAIL_AGE - 1)
+        t.mail["a"]["0" * 32] = ("QUJD", time.monotonic() - t.MAIL_AGE - 1, False)
         self.assertEqual(self.call("PUT", key, '{"d":"QUJD"}')[0], 200)  # the expired one made room
+
+    def test_alert_through_ntfy(self):
+        calls = []
+
+        class Ntfy(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                calls.append((self.path, body, self.headers["Click"], self.headers["Cache"]))
+                self.send_response(500 if len(calls) == 1 else 200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        ntfy = http.server.HTTPServer(("127.0.0.1", 0), Ntfy)
+        threading.Thread(target=ntfy.serve_forever, daemon=True).start()
+        before = t.NTFY, t.NTFY_AFTER, t.NTFY_RETRY
+        t.NTFY, t.NTFY_AFTER, t.NTFY_RETRY = f"http://127.0.0.1:{ntfy.server_port}", 0.2, (0.1,)
+        try:
+            topic = "twopin-" + "a" * 32
+            box = "/v1/mail/b/"
+            self.call("PUT", box + "1" * 32, '{"d":"QUJD"}', topic="../evil")
+            self.call("PUT", box + "2" * 32, '{"d":"QUJD"}', topic=topic)
+            self.call("DELETE", box[:-1])  # fetched in time
+            time.sleep(0.4)
+            self.assertEqual(calls, [])
+            self.call("PUT", box + "3" * 32, '{"d":"QUJD"}', topic=topic)
+            self.call("PUT", box + "4" * 32, '{"d":"QUJD"}', topic=topic)
+            time.sleep(0.8)
+            self.assertEqual(calls, [("/" + topic, b"New message", "twopin://chat", "no")] * 2)  # a failure and its repeat
+            self.assertEqual([m["p"] for m in self.call("GET", "/v1/mail/b")[1]["m"]], [True, True])
+            self.call("PUT", box + "3" * 32, '{"d":"QUJD"}', topic=topic)  # repeated upload
+            time.sleep(0.4)
+            self.assertEqual(len(calls), 2)
+        finally:
+            t.NTFY, t.NTFY_AFTER, t.NTFY_RETRY = before
+            ntfy.shutdown()
+            ntfy.server_close()
 
 
 if __name__ == "__main__":

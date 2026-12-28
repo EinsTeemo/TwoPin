@@ -4,6 +4,9 @@ messages until the other phone has stored them. All of it stays in RAM.
 
 It never sees coordinates or texts: the phones encrypt them before upload, and the
 key never reaches this server. Nothing is written to disk and nothing is logged.
+
+A phone that wants it is alerted through ntfy when it does not fetch a message
+within seconds. ntfy only gets a random name and the words "New message".
 """
 import hmac
 import json
@@ -13,6 +16,7 @@ import re
 import secrets
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY = 4096
@@ -21,14 +25,18 @@ ROUTE = re.compile(r"^/v1/([ab])$")
 MAIL_BODY = 8192  # setup-nginx.sh allows 8k too
 MAIL_AGE = 7 * 24 * 3600
 MAIL_COUNT = 500
-MAX_WAIT = 25
+MAX_WAIT = 50  # nginx gives up after 60 seconds
 MAIL_ROUTE = re.compile(r"^/v1/mail/([ab])(?:/([0-9a-f]{32}))?(?:\?wait=(\d{1,2}))?$")
+NTFY = os.environ.get("TWOPIN_NTFY", "https://ntfy.sh")  # empty switches alerts off
+NTFY_AFTER = 3
+NTFY_RETRY = (5, 30)
+TOPIC = re.compile(r"^twopin-[0-9a-f]{32}$")
 BLOB = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 
 slots = {}
 lock = threading.Lock()
 
-# Waiting messages per receiving phone: {id: (blob, time)}, oldest first.
+# Waiting messages per receiving phone: {id: (blob, time, alerted)}, oldest first.
 mail = {"a": {}, "b": {}}
 arrived = threading.Condition(lock)
 # Changes with every start. It tells the phones that waiting messages were lost and must be sent again.
@@ -41,6 +49,27 @@ def waiting(box):
     for key in [k for k, entry in mail[box].items() if entry[1] < old]:
         del mail[box][key]
     return mail[box]
+
+
+def alert(name, topic):
+    """Tells ntfy about messages that the phone has not fetched. One alert covers all of them."""
+    with lock:
+        box = waiting(name)
+        new = [k for k, entry in box.items() if not entry[2]]
+        for k in new:
+            box[k] = (*box[k][:2], True)
+    if not new:
+        return
+    request = urllib.request.Request(
+        f"{NTFY}/{topic}", b"New message", {"Title": "TwoPin", "Click": "twopin://chat", "Cache": "no"}, method="POST")
+    for pause in (*NTFY_RETRY, None):
+        try:
+            urllib.request.urlopen(request, timeout=10).close()
+            return
+        except OSError:
+            if pause is None:
+                return
+            time.sleep(pause)
 
 
 def load_token():
@@ -120,25 +149,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404)
         with lock:
             arrived.wait_for(lambda: waiting(box), min(int(wait or 0), MAX_WAIT))
-            found = [{"id": k, "d": entry[0]} for k, entry in waiting(box).items()]
+            found = [{"id": k, "d": entry[0], "p": entry[2]} for k, entry in waiting(box).items()]
         self.reply(200, {"e": EPOCH, "m": found})
 
     def put_mail(self):
         parts = self.match(MAIL_ROUTE)
         if parts is None:
             return
-        box, key, _ = parts
+        name, key, _ = parts
         if not key:
             return self.reply(404)
         blob = self.blob(MAIL_BODY)
         if blob is None:
             return
         with lock:
-            box = waiting(box)
+            box = waiting(name)
             full = key not in box and len(box) >= MAIL_COUNT
             if not full:
-                box[key] = (blob, time.monotonic())
+                box[key] = (blob, time.monotonic(), key in box and box[key][2])
                 arrived.notify_all()
+        topic = self.headers.get("X-Notify", "")
+        if NTFY and not full and TOPIC.match(topic):
+            timer = threading.Timer(NTFY_AFTER, alert, (name, topic))
+            timer.daemon = True
+            timer.start()
         self.reply(507 if full else 200, {"e": EPOCH})
 
     def delete_mail(self):

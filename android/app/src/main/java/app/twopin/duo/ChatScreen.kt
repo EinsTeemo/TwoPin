@@ -93,6 +93,12 @@ fun ChatScreen(close: () -> Unit) {
         (problem ?: chat.problem)?.let {
             Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error)
         }
+        if (chat.keys.session == null) {
+            Text(
+                "Waiting for the other phone. Open the new TwoPin version there once, so that both can agree on their keys.",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom,

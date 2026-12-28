@@ -70,6 +70,7 @@ struct HomeView: View {
     @State private var refreshing = false
     @State private var camera: MapCameraPosition = .automatic
     @State private var showPairing = false
+    @State private var showAlerts = false
     /// Settings and map are side by side.
     @State private var wide = false
 
@@ -81,6 +82,8 @@ struct HomeView: View {
                 .environmentObject(chat)
                 .tint(Color.twoPin)
         }
+        .sheet(isPresented: $showAlerts) { AlertsView(pairing: pairing).environmentObject(chat).tint(Color.twoPin) }
+        .onChange(of: chat.isOpen) { if chat.isOpen { showAlerts = false } }
         .task(id: phase == .background) {
             guard phase != .background else { return } // goes on behind questions from iOS
             await chat.follow()
@@ -152,6 +155,7 @@ struct HomeView: View {
                 }
                 .disabled(refreshing || sharer.updating)
                 Button { chat.isOpen = true } label: { LabeledContent("Messages") { if chat.unread > 0 { Text("\(chat.unread) new").bold() } } }
+                Button { showAlerts = true } label: { LabeledContent("Message alerts", value: chat.ntfy ? "On" : "Off") }
             }
             Section {
                 TimelineView(.periodic(from: .now, by: 15)) { context in
@@ -194,7 +198,7 @@ struct HomeView: View {
                     Button("Unpair", role: .destructive) { sharer.unpair() }
                 } message: {
                     Text((pairing.role == "a"
-                        ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations and read new messages, so send it privately and delete the message afterwards."
+                        ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations and take part in the chat, so send it privately and delete the message afterwards."
                         : "This phone joined with a pairing code. Unpair to use a different one.") + "\n\nUnpairing also deletes the messages on this phone.")
                 }
         }

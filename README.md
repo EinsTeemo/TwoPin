@@ -10,7 +10,7 @@ Two phones, one iPhone and one Android, send each other their location every 5, 
 
 The finished Android app (`TwoPin-android.apk`) and the source are on the [Releases page](https://github.com/EinsTeemo/TwoPin/releases/latest). There is no ready-made iPhone app, because Apple requires you to sign it with your own account in Xcode.
 
-Positions and messages are encrypted on the phone (AES-256-GCM). The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. Messages stay in memory only until the other phone has stored them. The server never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened.
+Positions and messages are encrypted on the phone (AES-256-GCM), and every message has its own key. The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. Messages stay in memory only until the other phone has stored them. The server never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened. If you switch on message alerts for the iPhone, ntfy.sh learns that a message is waiting, but not what it says.
 
 ## 1. Linux server
 
@@ -64,13 +64,13 @@ With a free Apple Account the app stops opening after 7 days, and you have to pr
 ## 3. Android
 
 1. On the phone, download `TwoPin-android.apk` from the [Releases page](https://github.com/EinsTeemo/TwoPin/releases/latest), open it, and allow installing from this source.
-2. After switching sharing on, tap every red "Fix" line: location "Allow all the time", and the battery exemption.
-3. Some makers (Samsung, Xiaomi, OnePlus, Huawei) have their own battery manager. If updates stop, set TwoPin to "Unrestricted" or "Never sleeping" there.
+2. After pairing, tap "Fix" next to the red line about battery optimisation. After switching sharing on, do the same for location and choose "Allow all the time".
+3. Some makers (Samsung, Xiaomi, OnePlus, Huawei) have their own battery manager. If updates or messages stop, set TwoPin to "Unrestricted" or "Never sleeping" there.
 
 ## 4. Pair the phones
 
 1. On either phone choose **First phone**, then enter a name, `https://loc.example.com` and the access token.
-2. Tap **Pairing > Copy code** and send it to the other phone through a private messenger. Delete the message afterwards: whoever has the code can see both locations and read new messages.
+2. Tap **Pairing > Copy code** and send it to the other phone through a private messenger. Delete the message afterwards: whoever has the code can see both locations and take part in the chat.
 3. On the other phone choose **I have a code** and paste it.
 4. Switch on **Share my location** on both phones. On the iPhone, allow "While Using", then "Always", and keep Precise Location on.
 
@@ -106,7 +106,9 @@ Before you switch it on:
 
 ## 7. Messages
 
-**Messages** opens the chat. Both phones and the server need version 1.3. To update a server, copy the `server` folder to it again and run `sudo sh install.sh`; the access token and the web server settings stay as they are.
+**Messages** opens the chat. It works whether location sharing is on or off. Both phones and the server need version 1.3. To update a server, copy the `server` folder to it again and run `sudo sh install.sh`; the access token and the web server settings stay as they are.
+
+After the update, open TwoPin once on both phones. They then agree on their keys by themselves; you do not have to pair again. Until that has happened, messages show "Waiting to send".
 
 What happens to a message:
 
@@ -114,19 +116,30 @@ What happens to a message:
 2. The other phone stores it, sends back an encrypted confirmation and deletes it from the server. Your phone then shows "Delivered".
 3. If the other phone cannot be reached, the server deletes the message after 7 days. If that happens or the server restarts, your phone uploads it again the next time it connects.
 
-When messages arrive:
+### Android
 
-- **App open, or within ten minutes of the last message while this phone shares its location:** usually within seconds. On the iPhone this does not apply in Battery saver.
-- **Otherwise, while sharing:** together with this phone's next position, so after up to 5 to 20 minutes.
-- **Sharing off (both), or Battery saver (iPhone):** when the system allows a look. On Android that is about every 15 minutes or later. On the iPhone it can take hours, or until you open TwoPin.
+TwoPin keeps one connection to the server open, so messages normally arrive within seconds, also while the app is closed. Android requires a permanent notification for this, "Ready for messages". You can hide it: hold the notification and switch off "Connection for messages". The battery exemption (see part 3) is needed, otherwise Android cuts the connection while the phone sleeps.
 
-There are no push messages, because they would need Google and a paid Apple Developer membership.
+### iPhone
 
-Limits of the privacy:
+While TwoPin is open, messages arrive within seconds. Closed apps can only be woken by Apple's push service, which needs a paid Apple Developer membership. The free app [ntfy](https://apps.apple.com/app/ntfy/id1625396347) fills this gap: it shows "New message", and a tap on it opens the chat in TwoPin.
 
-- The server can see when messages are sent and roughly how long they are, but not what they say.
-- All messages use the key from the pairing code. Someone who has the code and also recorded the encrypted traffic could read older messages too. If the code may have leaked, unpair both phones and pair them with a new code.
-- The history is only on the two phones and not in backups. Unpairing, or deleting the app, deletes it. "Delete all" clears it on that phone only.
+1. In TwoPin, tap **Message alerts** and get ntfy from the App Store.
+2. Tap **Copy your topic**. In ntfy, tap +, paste the topic and subscribe. Allow notifications.
+3. Back in TwoPin, switch on **Alerts through ntfy** and tap **Send a test**.
+
+The alert goes from your server to ntfy.sh and only if the iPhone has not fetched the message within about three seconds. The message itself is loaded when you open TwoPin, so the sender sees "Delivered" only then. Without ntfy, the iPhone looks for messages when it sends a position or when iOS allows it, which can take hours.
+
+After unpairing, the topic changes. Set up the alerts again then.
+
+### How it is protected
+
+- The keys follow Signal's [Double Ratchet](https://signal.org/docs/specifications/doubleratchet/). Every message gets a new key that is deleted after use, and both phones keep mixing in fresh random keys. Someone who gets hold of the pairing code later cannot read recorded older messages with it. This is an own implementation of that design with the encryption functions of iOS and Android, not Signal's code.
+- Every message is padded to one of four sizes, so the server sees only a rough size class.
+- The server can see when messages are sent, but not what they say.
+- ntfy.sh sees your server's address, the time and a random-looking topic name, never the text or a name.
+- The pairing code proves who is who. Someone who has it and also controls the server or the connection could pretend to be the other phone. If it may have leaked, unpair both phones and pair them with a new code.
+- The history is only on the two phones and not in backups. It is protected by the phone's own encryption, so anyone who can unlock a phone can read it. Unpairing, or deleting the app, deletes it. "Delete all" clears it on that phone only.
 
 ## Good to know
 

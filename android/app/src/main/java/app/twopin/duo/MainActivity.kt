@@ -65,6 +65,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -108,7 +109,15 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(state.pairing) {
                         if (state.pairing == null) return@LaunchedEffect
                         MailJob.schedule(applicationContext)
-                        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { Chat.follow() }
+                        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                            ChatService.start(applicationContext)
+                            Chat.listen(this@MainActivity)
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                Chat.stopListening(this@MainActivity)
+                            }
+                        }
                     }
                     when {
                         state.pairing == null -> SetupScreen()
@@ -340,14 +349,12 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
                 }
             }
 
-            if (state.sharing) {
-                // Read again after each return from the system settings.
-                val missing = remember(resumes) { missingSetup(context) }
-                missing.forEach { item ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.text, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                        TextButton({ item.fix(context, permissions::launch) }) { Text("Fix") }
-                    }
+            // Read again after each return from the system settings.
+            val missing = remember(resumes, state.sharing) { missingSetup(context, state.sharing) }
+            missing.forEach { item ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.text, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                    TextButton({ item.fix(context, permissions::launch) }) { Text("Fix") }
                 }
             }
             TextButton({ showPairing = true }) { Text("Pairing") }
@@ -362,7 +369,7 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
                 Text(
                     (if (pairing.role == "a") {
                         "Copy the pairing code and paste it into TwoPin on the other phone. " +
-                            "Anyone with this code can see both locations and read new messages, so send it privately and delete the message afterwards."
+                            "Anyone with this code can see both locations and take part in the chat, so send it privately and delete the message afterwards."
                     } else {
                         "This phone joined with a pairing code. Unpair to use a different one."
                     }) + "\n\nUnpairing also deletes the messages on this phone.",
@@ -379,6 +386,7 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
                 TextButton({
                     showPairing = false
                     if (state.sharing) setSharing(false)
+                    ChatService.stop(context)
                     Chat.forget(pairing)
                     MailJob.cancel(context)
                     Store.update { it.copy(pairing = null, lastSent = 0) }
@@ -414,18 +422,18 @@ private fun firstPermissions() = buildList {
 private class SetupItem(val text: String, val fix: (Context, (Array<String>) -> Unit) -> Unit)
 
 @SuppressLint("BatteryLife") // Private app; without the exemption Android delays updates while the phone rests.
-private fun missingSetup(context: Context): List<SetupItem> = buildList {
+private fun missingSetup(context: Context, sharing: Boolean): List<SetupItem> = buildList {
     fun granted(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
     val appSettings = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-    if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+    if (sharing && !granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
         add(SetupItem("Precise location is not allowed") { c, _ -> c.startActivity(appSettings) })
-    } else if (Build.VERSION.SDK_INT >= 29 && !granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+    } else if (sharing && Build.VERSION.SDK_INT >= 29 && !granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
         add(SetupItem("Set location to \"Allow all the time\"") { _, ask ->
             ask(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
         })
     }
     if (!context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) {
-        add(SetupItem("Battery optimisation will delay updates") { c, _ ->
+        add(SetupItem("Battery optimisation will delay messages and updates") { c, _ ->
             c.startActivity(
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${c.packageName}")),
             )

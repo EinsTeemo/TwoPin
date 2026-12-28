@@ -12,6 +12,9 @@ struct Message: Codable, Identifiable, Equatable {
     var epoch: String?
     var uploaded = 0
     var delivered = false
+    /// The encrypted form, kept until the message was delivered, and the session it belongs to.
+    var blob: String?
+    var session: String?
 
     var date: Date { Date(timeIntervalSince1970: Double(time)) }
 }
@@ -28,6 +31,7 @@ final class Chat: ObservableObject {
         var unread = 0
         /// Received messages that were deleted here. A repeated delivery must not bring them back.
         var deleted: [String] = []
+        var keys: Keys? // optional, because older files do not have it
     }
 
     @Published private var saved = Saved()
@@ -35,6 +39,18 @@ final class Chat: ObservableObject {
     @Published var isOpen = false
     var messages: [Message] { saved.messages }
     var unread: Int { saved.unread }
+    /// Both phones have agreed on keys.
+    var ready: Bool { saved.keys?.session != nil }
+
+    /// ntfy shows an alert when TwoPin itself is closed. The other phone learns this with every message.
+    @Published var ntfy = UserDefaults.standard.bool(forKey: "ntfy") {
+        didSet {
+            UserDefaults.standard.set(ntfy, forKey: "ntfy")
+            announce = true
+            inBackground { await self.attempt { try await self.tellAlerts() } }
+        }
+    }
+    private var announce = false
 
     /// True while the chat is on the screen.
     var visible = false { didSet { if visible { markRead() } } }
@@ -49,7 +65,6 @@ final class Chat: ObservableObject {
     private var nextFollow = Date.distantPast
 
     private static let resendAfter = 7 * 24 * 3600 // the server forgets undelivered messages after this time
-    private static let maxBlob = 7900
 
     private init() { try? load() }
 
@@ -61,7 +76,7 @@ final class Chat: ObservableObject {
             id: Self.newID(), mine: true, text: text.trimmingCharacters(in: .whitespacesAndNewlines),
             time: Int(Date().timeIntervalSince1970)
         )
-        guard try seal(message, pairing).count <= Self.maxBlob else { throw Problem("This message is too long.") }
+        guard try JSONEncoder().encode(content(message)).count <= Sealed.maxMail else { throw Problem("This message is too long.") }
         try change { $0.messages.append(message) }
         lastActivity = Date()
         inBackground { await self.attempt { try await self.push(pairing) } }
@@ -82,6 +97,8 @@ final class Chat: ObservableObject {
         saved = Saved()
         problem = nil
         isOpen = false
+        UserDefaults.standard.removeObject(forKey: "ntfy") // the next pairing has a different topic
+        ntfy = false
         clearNotifications()
         Task { try? await Api.clearMail(pairing) }
     }
@@ -153,7 +170,15 @@ final class Chat: ObservableObject {
     private func exchange(wait: Int) async throws {
         guard let pairing = Sharer.shared.pairing else { return }
         try load()
+        if !ready, saved.keys?.hello == nil {
+            try change { s in
+                var keys = s.keys ?? Keys()
+                keys.prepare(role: pairing.role)
+                s.keys = keys
+            }
+        }
         try await push(pairing)
+        try await tellAlerts()
         guard pulling == nil else { return }
         let task = Task { try await self.pull(pairing, wait: wait) }
         pulling = task
@@ -171,14 +196,42 @@ final class Chat: ObservableObject {
         var epoch = knownEpoch
         while true {
             let now = Int(Date().timeIntervalSince1970)
-            guard let m = messages.first(where: {
-                $0.mine && !$0.delivered
-                    && ($0.epoch == nil || (epoch != nil && $0.epoch != epoch) || now - $0.uploaded > Self.resendAfter)
+            func due(_ at: String?, _ uploaded: Int) -> Bool {
+                at == nil || (epoch != nil && at != epoch) || now - uploaded > Self.resendAfter
+            }
+
+            if let hello = saved.keys?.hello, due(hello.epoch, hello.uploaded) {
+                let blob = try Sealed.wrap(hello.packet, key: pairing.key, role: pairing.role, id: hello.id)
+                epoch = try await Api.putMail(pairing, id: hello.id, blob: blob, alert: false)
+                guard Sharer.shared.pairing == pairing else { return }
+                if saved.keys?.hello?.id == hello.id {
+                    try change { s in
+                        s.keys?.hello?.epoch = epoch
+                        s.keys?.hello?.uploaded = now
+                    }
+                }
+                continue
+            }
+            // The text waits until both phones have agreed on keys.
+            guard let session = saved.keys?.session, let m = messages.first(where: {
+                $0.mine && !$0.delivered && ($0.session != session.id || due($0.epoch, $0.uploaded))
             }) else { return }
-            epoch = try await Api.putMail(pairing, id: m.id, blob: seal(m, pairing))
+            guard m.session == session.id, let blob = m.blob else {
+                var next = session
+                let blob = try seal(content(m), &next, pairing, m.id)
+                try change { s in
+                    s.keys?.session = next
+                    guard let i = s.messages.firstIndex(where: { $0.id == m.id }) else { return }
+                    s.messages[i].blob = blob
+                    s.messages[i].session = session.id
+                    s.messages[i].epoch = nil
+                }
+                continue
+            }
+            epoch = try await Api.putMail(pairing, id: m.id, blob: blob, alert: false)
             guard Sharer.shared.pairing == pairing else { return }
             try change { s in
-                guard let i = s.messages.firstIndex(where: { $0.id == m.id }) else { return }
+                guard let i = s.messages.firstIndex(where: { $0.id == m.id && $0.blob == blob }) else { return }
                 s.messages[i].epoch = epoch
                 s.messages[i].uploaded = now
             }
@@ -192,18 +245,53 @@ final class Chat: ObservableObject {
         var stored: [String] = [], finished: [String] = [], new: [Message] = []
         var delivered = Set<String>()
         var sender = "TwoPin"
-        var unreadable = false
+        var unreadable = false, alerted = false
+        var keys = saved.keys ?? Keys()
+        var changed = false
+        let now = Int(Date().timeIntervalSince1970)
         for envelope in box.m {
-            guard let mail = try? Sealed.openMail(
-                envelope.d, key: pairing.key, role: pairing.partnerRole, id: envelope.id
+            guard let packet = try? Sealed.unwrap(
+                Packet.self, envelope.d, key: pairing.key, role: pairing.partnerRole, id: envelope.id
             ) else {
                 unreadable = true
+                continue
+            }
+            let mail: Mail
+            do {
+                guard packet.k == "msg" else {
+                    try keys.take(packet, pairingKey: pairing.key, role: pairing.role)
+                    changed = true
+                    finished.append(envelope.id)
+                    continue
+                }
+                guard let plain = try keys.open(packet, role: pairing.partnerRole, mailID: envelope.id, now: now) else {
+                    // Its session is gone. The sender encrypts it again once both have a new one.
+                    finished.append(envelope.id)
+                    continue
+                }
+                changed = true
+                mail = try JSONDecoder().decode(Mail.self, from: plain)
+            } catch {
+                // A second copy is normal after a broken connection. Anything else means that the keys no longer match.
+                if known.contains(envelope.id) {
+                    stored.append(envelope.id)
+                } else {
+                    if !keys.passed(packet) {
+                        log.error("New keys needed")
+                        keys.renew(role: pairing.role, broken: packet.s ?? "")
+                        changed = true
+                    }
+                    finished.append(envelope.id)
+                }
                 continue
             }
             if mail.kind == Mail.text, let text = mail.text, let time = mail.ts {
                 stored.append(envelope.id)
                 sender = mail.from ?? sender
-                if !known.contains(envelope.id) { new.append(Message(id: envelope.id, mine: false, text: text, time: time)) }
+                if !known.contains(envelope.id) {
+                    new.append(Message(id: envelope.id, mine: false, text: text, time: time))
+                    alerted = alerted || envelope.p == true
+                }
             } else {
                 if mail.kind == Mail.got { delivered.formUnion(mail.ids ?? []) }
                 finished.append(envelope.id)
@@ -211,10 +299,13 @@ final class Chat: ObservableObject {
         }
         new.sort { $0.time < $1.time }
         // Saved first. Only then may the server forget them.
-        if !new.isEmpty || !delivered.isEmpty {
+        if ntfy, keys.session?.id != saved.keys?.session?.id { announce = true } // the other phone may be new
+        if changed || !new.isEmpty {
             try change { s in
+                s.keys = keys
                 for i in s.messages.indices where s.messages[i].mine && delivered.contains(s.messages[i].id) {
                     s.messages[i].delivered = true
+                    s.messages[i].blob = nil
                 }
                 s.messages += new
                 s.unread = visible ? 0 : s.unread + new.count
@@ -222,31 +313,49 @@ final class Chat: ObservableObject {
         }
         if let last = new.last {
             lastActivity = Date()
-            if !visible { notify(sender, last.text) }
+            if !visible { notify(sender, last.text, silent: alerted && ntfy) }
         }
         for start in stride(from: 0, to: stored.count, by: 100) {
-            let id = Self.newID()
-            let receipt = Mail(kind: Mail.got, ids: Array(stored[start..<min(start + 100, stored.count)]))
             do {
-                let blob = try Sealed.sealMail(receipt, key: pairing.key, role: pairing.role, id: id)
-                _ = try await Api.putMail(pairing, id: id, blob: blob)
+                try await confirm(Array(stored[start..<min(start + 100, stored.count)]), pairing)
             } catch let error as Problem where error.code == 507 {} // a full mailbox must not block this one
         }
         for id in stored + finished { try await Api.removeMail(pairing, id: id) }
-        if unreadable { throw Problem("A message was encrypted with a different pairing code.") }
+        if unreadable { throw Problem("The other phone uses a different pairing code or TwoPin version.") }
         return box.e
+    }
+
+    /// The new state is stored before the receipt is sent, so that no key is ever used twice.
+    private func confirm(_ ids: [String], _ pairing: Pairing) async throws {
+        guard var session = saved.keys?.session else { return }
+        let id = Self.newID()
+        let blob = try seal(Mail(kind: Mail.got, ids: ids, push: ntfy), &session, pairing, id)
+        try change { $0.keys?.session = session }
+        _ = try await Api.putMail(pairing, id: id, blob: blob, alert: false)
+    }
+
+    /// An empty receipt carries a changed alert setting to the other phone.
+    private func tellAlerts() async throws {
+        guard announce, ready, let pairing = Sharer.shared.pairing else { return }
+        announce = false
+        do { try await confirm([], pairing) } catch {
+            announce = true
+            throw error
+        }
     }
 
     // MARK: Helpers
 
-    private func seal(_ m: Message, _ p: Pairing) throws -> String {
-        let mail = Mail(kind: Mail.text, from: Sharer.shared.name, text: m.text, ts: m.time)
-        return try Sealed.sealMail(mail, key: p.key, role: p.role, id: m.id)
+    private func content(_ m: Message) -> Mail {
+        Mail(kind: Mail.text, from: Sharer.shared.name, text: m.text, ts: m.time, push: ntfy)
     }
 
-    private static func newID() -> String {
-        (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+    private func seal(_ mail: Mail, _ session: inout Session, _ p: Pairing, _ id: String) throws -> String {
+        let packet = try session.seal(JSONEncoder().encode(mail), role: p.role, mailID: id)
+        return try Sealed.wrap(packet, key: p.key, role: p.role, id: id)
     }
+
+    private static func newID() -> String { Keys.newID() }
 
     /// Fails while the phone was not unlocked since its last restart. The file must not be replaced then.
     private func load() throws {
@@ -278,11 +387,11 @@ final class Chat: ObservableObject {
         saved = next
     }
 
-    private func notify(_ sender: String, _ text: String) {
+    private func notify(_ sender: String, _ text: String, silent: Bool) {
         let content = UNMutableNotificationContent()
         content.title = sender
         content.body = text
-        content.sound = .default
+        content.sound = silent ? nil : .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "message", content: content, trigger: nil))
     }
 

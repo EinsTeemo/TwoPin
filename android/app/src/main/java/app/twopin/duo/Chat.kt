@@ -10,6 +10,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.AtomicFile
 import android.util.Log
@@ -41,6 +42,9 @@ data class Message(
     val epoch: String? = null,
     val uploaded: Long = 0,
     val delivered: Boolean = false,
+    /** The encrypted form, kept until the message was delivered, and the session it belongs to. */
+    val blob: String? = null,
+    val session: String? = null,
 )
 
 data class ChatState(
@@ -48,6 +52,9 @@ data class ChatState(
     val unread: Int = 0,
     /** Received messages that were deleted here. A repeated delivery must not bring them back. */
     val deleted: List<String> = emptyList(),
+    val keys: Keys = Keys(),
+    /** The other phone wants to be alerted through ntfy. */
+    val alert: Boolean = false,
     val problem: String? = null,
 )
 
@@ -55,7 +62,7 @@ data class ChatState(
  * The chat. Messages are stored only on the two phones. The server keeps a message until the other phone has
  * stored it; that phone then confirms it with an encrypted receipt and removes it from the server.
  *
- * All changes happen on the main thread.
+ * It has its own connection and does not depend on location sharing. All changes happen on the main thread.
  */
 object Chat {
     const val EXTRA_OPEN = "openChat"
@@ -63,7 +70,7 @@ object Chat {
     private const val CHANNEL = "messages"
     private const val NOTIFICATION = 2
     private const val RESEND_AFTER = 7 * 24 * 3600L // the server forgets undelivered messages after this time
-    private const val MAX_BLOB = 7900
+    private const val WAIT = 50
 
     private lateinit var app: Context
     private lateinit var file: AtomicFile
@@ -72,7 +79,10 @@ object Chat {
     val state: StateFlow<ChatState> get() = flow
     private val pushing = Mutex()
     private val pulling = Mutex()
-    private var lastActivity = -LIVE_FOR
+    private val listeners = mutableSetOf<Any>()
+    private var loop: Job? = null
+    private var lastAnswer = 0L
+    private lateinit var awake: PowerManager.WakeLock
 
     /** True while the chat is on the screen. */
     var visible = false
@@ -81,14 +91,12 @@ object Chat {
             if (value) markRead()
         }
 
-    /** A conversation is going on: a message was sent or received in the last ten minutes. */
-    val live get() = SystemClock.elapsedRealtime() - lastActivity < LIVE_FOR
-    private const val LIVE_FOR = 10 * 60_000L
-
     fun init(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
         file = AtomicFile(File(app.filesDir, "chat.json"))
+        awake = app.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "twopin:messages").apply { setReferenceCounted(false) }
         app.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH),
         )
@@ -103,10 +111,13 @@ object Chat {
                     Message(
                         m.getString("id"), m.getBoolean("mine"), m.getString("text"), m.getLong("time"),
                         m.optString("epoch").ifEmpty { null }, m.optLong("uploaded"), m.optBoolean("delivered"),
+                        m.optString("blob").ifEmpty { null }, m.optString("session").ifEmpty { null },
                     )
                 },
                 json.getInt("unread"),
                 List(gone.length()) { gone.getString(it) },
+                json.optJSONObject("keys")?.let(Keys::from) ?: Keys(),
+                json.optBoolean("alert"),
             )
         } catch (e: Exception) {
             Log.w(TAG, "Could not read the chat", e)
@@ -121,9 +132,8 @@ object Chat {
         val s = Store.state.value
         val pairing = s.pairing ?: return false
         val message = Message(newId(), true, text.trim(), System.currentTimeMillis() / 1000)
-        if (seal(message, s.name, pairing).length > MAX_BLOB) return false
+        if (content(message, s.name).bytes().size > Sealed.MAX_MAIL) return false
         change { it.copy(messages = it.messages + message) }
-        lastActivity = SystemClock.elapsedRealtime()
         scope.launch { attempt { push(pairing) } }
         return true
     }
@@ -151,18 +161,38 @@ object Chat {
 
     // --- Exchange with the server
 
-    /** Runs while the app is on the screen. New messages arrive at once. */
-    suspend fun follow() {
-        while (true) {
-            val ok = attempt { exchange(25) }
-            delay(if (ok) 500 else 15_000)
+    /** Keeps the connection open while at least one owner listens: the service, or the app on the screen. */
+    fun listen(owner: Any) {
+        listeners += owner
+        // After a long rest the connection may be dead without this phone knowing.
+        if (loop == null || SystemClock.elapsedRealtime() - lastAnswer > (WAIT + 15) * 1000L) reconnect()
+    }
+
+    fun stopListening(owner: Any) {
+        listeners -= owner
+        if (listeners.isEmpty()) {
+            loop?.cancel()
+            loop = null
         }
     }
 
-    /** One look at the mailbox from the background. False means it failed or another one is running. */
-    suspend fun check(wait: Int = 0): Boolean {
-        if (pulling.isLocked) return false
-        return attempt { exchange(wait) }
+    /** Starts over, for example on a new network. */
+    fun reconnect() {
+        if (listeners.isEmpty()) return
+        loop?.cancel()
+        loop = scope.launch {
+            var failures = 0
+            while (true) {
+                failures = if (attempt { exchange(WAIT) }) 0 else failures + 1
+                // On the screen it keeps trying often. In the background the pauses grow, and a new network ends them.
+                delay(if (failures == 0) 50L else if (listeners.size > 1) 10_000L else minOf(10_000L shl minOf(failures, 5), 300_000L))
+            }
+        }
+    }
+
+    /** One look at the mailbox without the open connection. */
+    suspend fun check() {
+        if (!pulling.isLocked) attempt { exchange(0) }
     }
 
     private suspend fun attempt(block: suspend () -> Unit): Boolean = try {
@@ -179,6 +209,8 @@ object Chat {
 
     private suspend fun exchange(wait: Int) {
         val pairing = Store.state.value.pairing ?: return
+        val ready = flow.value.keys.prepared(pairing.role, ::newId)
+        if (ready != flow.value.keys) change { it.copy(keys = ready) }
         push(pairing)
         // After a restart the server has lost waiting messages.
         pull(pairing, wait)?.let { push(pairing, it) }
@@ -189,18 +221,39 @@ object Chat {
         var epoch = knownEpoch
         while (true) {
             val now = System.currentTimeMillis() / 1000
+            fun due(at: String?, uploaded: Long) =
+                at == null || (epoch != null && at != epoch) || now - uploaded > RESEND_AFTER
+
+            val hello = flow.value.keys.hello
+            if (hello != null && due(hello.epoch, hello.uploaded)) {
+                epoch = Api.putMail(pairing, hello.id, Sealed.wrap(JSONObject(hello.packet), pairing.key, pairing.role, hello.id), false)
+                if (Store.state.value.pairing != pairing) break
+                change { s ->
+                    if (s.keys.hello?.id != hello.id) s
+                    else s.copy(keys = s.keys.copy(hello = hello.copy(epoch = epoch, uploaded = now)))
+                }
+                continue
+            }
+            val session = flow.value.keys.session ?: break // the text waits until both phones have agreed on keys
             val m = flow.value.messages.firstOrNull {
-                it.mine && !it.delivered &&
-                    (it.epoch == null || (epoch != null && it.epoch != epoch) || now - it.uploaded > RESEND_AFTER)
+                it.mine && !it.delivered && (it.session != session.id || due(it.epoch, it.uploaded))
             } ?: break
-            epoch = Api.putMail(pairing, m.id, seal(m, Store.state.value.name, pairing))
+            if (m.session != session.id || m.blob == null) {
+                val blob = seal(content(m, Store.state.value.name), pairing, m.id)
+                edit { if (it.id == m.id) it.copy(blob = blob, session = session.id, epoch = null) else it }
+                continue
+            }
+            epoch = Api.putMail(pairing, m.id, m.blob, flow.value.alert)
             if (Store.state.value.pairing != pairing) break
-            edit { if (it.id == m.id) it.copy(epoch = epoch, uploaded = now) else it }
+            edit { if (it.id == m.id && it.blob == m.blob) it.copy(epoch = epoch, uploaded = now) else it }
         }
     }
 
     private suspend fun pull(pairing: Pairing, wait: Int): String? = pulling.withLock {
         val box = Api.fetchMail(pairing, wait)
+        lastAnswer = SystemClock.elapsedRealtime()
+        // Long enough to store and confirm messages, or to ask again before the phone goes back to sleep.
+        awake.acquire(if (box.waiting.isEmpty()) 1_000 else 20_000)
         if (Store.state.value.pairing != pairing) return@withLock null // unpaired in the meantime
         val stored = mutableListOf<String>()
         val finished = mutableListOf<String>()
@@ -208,14 +261,39 @@ object Chat {
         val delivered = mutableSetOf<String>()
         var sender = ""
         var unreadable = false
+        val before = flow.value.keys
+        var keys = before
+        var alert = flow.value.alert
+        val now = System.currentTimeMillis() / 1000
         val known = flow.value.run { messages.mapTo(HashSet()) { it.id } + deleted }
         for (envelope in box.waiting) {
-            val mail = try {
-                Sealed.openMail(envelope.blob, pairing.key, pairing.partnerRole, envelope.id)
+            val packet = try {
+                Sealed.unwrap(envelope.blob, pairing.key, pairing.partnerRole, envelope.id)
             } catch (e: Exception) {
                 unreadable = true
                 continue
             }
+            val mail = try {
+                if (packet.getString("k") == "msg") {
+                    // Without the session the message is dropped: its sender encrypts it again once both have a new one.
+                    keys.open(packet, pairing.partnerRole, envelope.id, now)?.let { (next, plain) ->
+                        keys = next
+                        Mail.from(plain)
+                    }
+                } else {
+                    keys = keys.take(packet, pairing.key, pairing.role, ::newId)
+                    null
+                }
+            } catch (e: Exception) {
+                // A second copy is normal after a broken connection. Anything else means that the keys no longer match.
+                if (envelope.id !in known && !keys.passed(packet)) {
+                    Log.w(TAG, "Messages: new keys needed")
+                    keys = keys.renew(pairing.role, ::newId, packet.optString("s"))
+                }
+                if (envelope.id in known) stored += envelope.id else finished += envelope.id
+                continue
+            }
+            if (mail != null) alert = mail.push
             when (mail) {
                 is Mail.Text -> {
                     stored += envelope.id
@@ -231,35 +309,43 @@ object Chat {
         }
         new.sortBy { it.time }
         // Saved first. Only then may the server forget them.
-        if (new.isNotEmpty() || delivered.isNotEmpty()) {
+        if (new.isNotEmpty() || delivered.isNotEmpty() || keys != before || alert != flow.value.alert) {
             change { s ->
                 s.copy(
-                    messages = s.messages.map { if (it.mine && it.id in delivered) it.copy(delivered = true) else it } + new,
+                    messages = s.messages.map { if (it.mine && it.id in delivered) it.copy(delivered = true, blob = null) else it } + new,
+                    keys = keys, alert = alert,
                     unread = if (visible) 0 else s.unread + new.size,
                 )
             }
         }
         if (new.isNotEmpty()) {
-            lastActivity = SystemClock.elapsedRealtime()
             if (!visible) notify(sender, new.last().text)
         }
         for (ids in stored.chunked(100)) {
             val id = newId()
             try {
-                Api.putMail(pairing, id, Sealed.sealMail(Mail.Got(ids), pairing.key, pairing.role, id))
+                Api.putMail(pairing, id, seal(Mail.Got(ids), pairing, id), false)
             } catch (e: Refused) {
                 if (e.code != 507) throw e // a full mailbox must not block this one
             }
         }
         for (id in stored + finished) Api.removeMail(pairing, id)
-        if (unreadable) throw IllegalStateException("A message was encrypted with a different pairing code.")
+        if (box.waiting.isNotEmpty()) awake.acquire(1_000)
+        if (unreadable) throw IllegalStateException("The other phone uses a different pairing code or TwoPin version.")
         box.epoch
     }
 
     // --- Helpers
 
-    private fun seal(m: Message, name: String, p: Pairing) =
-        Sealed.sealMail(Mail.Text(name, m.text, m.time), p.key, p.role, m.id)
+    private fun content(m: Message, name: String) = Mail.Text(name, m.text, m.time)
+
+    /** Uses up one key. The next state is stored before the result can be sent. */
+    private fun seal(mail: Mail, p: Pairing, id: String): String {
+        val session = checkNotNull(flow.value.keys.session)
+        val (next, packet) = session.seal(mail.bytes(), p.role, id)
+        change { it.copy(keys = it.keys.copy(session = next)) }
+        return Sealed.wrap(packet, p.key, p.role, id)
+    }
 
     private fun newId() = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
@@ -272,10 +358,12 @@ object Chat {
         for (m in next.messages) {
             list.put(
                 JSONObject().put("id", m.id).put("mine", m.mine).put("text", m.text).put("time", m.time)
-                    .put("epoch", m.epoch).put("uploaded", m.uploaded).put("delivered", m.delivered),
+                    .put("epoch", m.epoch).put("uploaded", m.uploaded).put("delivered", m.delivered)
+                    .put("blob", m.blob).put("session", m.session),
             )
         }
         val json = JSONObject().put("messages", list).put("unread", next.unread).put("deleted", JSONArray(next.deleted))
+            .put("keys", next.keys.json()).put("alert", next.alert)
         val out = file.startWrite()
         try {
             out.write(json.toString().toByteArray())
@@ -310,13 +398,14 @@ object Chat {
     }
 }
 
-/** Looks for messages about every 15 minutes, also while location sharing is off. */
+/** About every 15 minutes: makes sure that the connection for messages is alive, and looks for messages itself if not. */
 class MailJob : JobService() {
     private var job: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
         Store.init(this)
         Chat.init(this)
+        ChatService.start(this)
         job = MainScope().launch {
             Chat.check()
             jobFinished(params, false)

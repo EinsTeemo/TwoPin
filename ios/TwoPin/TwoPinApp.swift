@@ -16,6 +16,8 @@ struct TwoPinApp: App {
             .environmentObject(sharer)
             .environmentObject(Chat.shared)
             .tint(Color.twoPin)
+            // A tap on an ntfy alert leads here.
+            .onOpenURL { if $0.host() == "chat", sharer.pairing != nil { Chat.shared.isOpen = true } }
         }
         .onChange(of: phase) { if phase == .background { Chat.scheduleCheck() } }
         // An extra look for messages when iOS grants one, also while sharing is off.

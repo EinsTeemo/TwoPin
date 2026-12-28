@@ -1,11 +1,11 @@
 package app.twopin.duo
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
 
 /** The server answered, but not with what was asked for. */
 class Refused(message: String, val code: Int = 0) : IOException(message)
@@ -41,10 +41,14 @@ object Api {
         )
     }
 
-    /** Puts a sealed message into the other phone's mailbox. Returns the epoch of the server. */
-    suspend fun putMail(pairing: Pairing, id: String, blob: String): String {
+    /**
+     * Puts a sealed message into the other phone's mailbox. Returns the epoch of the server.
+     * With [alert], the server tells ntfy if the other phone does not fetch the message within seconds.
+     */
+    suspend fun putMail(pairing: Pairing, id: String, blob: String, alert: Boolean): String {
         val body = JSONObject().put("d", blob).toString()
-        return JSONObject(call(pairing, "PUT", "mail/${pairing.partnerRole}/$id", body)!!).getString("e")
+        val topic = if (alert) Sealed.topic(pairing.key, pairing.partnerRole) else null
+        return JSONObject(call(pairing, "PUT", "mail/${pairing.partnerRole}/$id", body, topic = topic)!!).getString("e")
     }
 
     /** Removes a message this phone has stored. */
@@ -57,32 +61,44 @@ object Api {
         call(pairing, "DELETE", "mail/${pairing.partnerRole}", null)
     }
 
-    private suspend fun call(p: Pairing, method: String, slot: String, body: String?, timeout: Int = 15_000): String? =
-        withContext(Dispatchers.IO) {
-            val c = URL("${p.url}/v1/$slot").openConnection() as HttpURLConnection
-            try {
-                c.requestMethod = method
-                c.connectTimeout = 15_000
-                c.readTimeout = timeout
-                c.instanceFollowRedirects = false
-                c.setRequestProperty("Authorization", "Bearer ${p.token}")
-                if (body != null) {
-                    c.doOutput = true
-                    c.setRequestProperty("Content-Type", "application/json")
-                    c.outputStream.use { it.write(body.toByteArray()) }
-                }
-                when (val code = c.responseCode) {
-                    200 -> c.inputStream.use { it.readBytes().decodeToString() }
-                    404 -> if (method == "GET") null else 
-                        throw Refused(
-                            if (slot.startsWith("mail/")) "The server needs the update for messages" else "Server address is wrong (404)",
-                        )
-                    401 -> throw Refused("Server rejected the access token")
-                    507 -> throw Refused("Too many messages are waiting for the other phone", 507)
-                    else -> throw Refused("Server answered with error $code", code)
-                }
-            } finally {
-                c.disconnect()
+    private val threads = Executors.newCachedThreadPool()
+
+    /** Cancelling closes the connection at once, even while it waits for an answer. */
+    private suspend fun call(
+        p: Pairing, method: String, slot: String, body: String?, timeout: Int = 15_000, topic: String? = null,
+    ): String? = suspendCancellableCoroutine { waiting ->
+        val c = URL("${p.url}/v1/$slot").openConnection() as HttpURLConnection
+        waiting.invokeOnCancellation { threads.execute { c.disconnect() } }
+        threads.execute { waiting.resumeWith(runCatching { exchange(c, p, method, slot, body, timeout, topic) }) }
+    }
+
+    private fun exchange(
+        c: HttpURLConnection, p: Pairing, method: String, slot: String, body: String?, timeout: Int, topic: String?,
+    ): String? {
+        var reusable = false
+        try {
+            c.requestMethod = method
+            c.connectTimeout = 15_000
+            c.readTimeout = timeout
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("Authorization", "Bearer ${p.token}")
+            if (topic != null) c.setRequestProperty("X-Notify", topic)
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray()) }
             }
+            return when (val code = c.responseCode) {
+                200 -> c.inputStream.use { it.readBytes().decodeToString() }.also { reusable = true }
+                404 -> if (method == "GET") null else throw Refused(
+                    if (slot.startsWith("mail/")) "The server needs the update for messages" else "Server address is wrong (404)",
+                )
+                401 -> throw Refused("Server rejected the access token")
+                507 -> throw Refused("Too many messages are waiting for the other phone", 507)
+                else -> throw Refused("Server answered with error $code", code)
+            }
+        } finally {
+            if (!reusable) c.disconnect() // otherwise the next request saves the battery a new connection
         }
+    }
 }

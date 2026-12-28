@@ -73,12 +73,32 @@ data class Position(
     fun isOverdue(now: Long) = everyMinutes > 0 && now - time > everyMinutes * 120 + 60
 }
 
-/** What travels through the mailbox of the other phone. */
+/** What travels through the mailbox of the other phone. push: the sender wants to be alerted through ntfy. */
 sealed interface Mail {
-    data class Text(val from: String, val text: String, val time: Long) : Mail
+    val push: Boolean
+
+    data class Text(val from: String, val text: String, val time: Long, override val push: Boolean = false) : Mail
 
     /** Confirms that these messages are stored on the receiving phone. */
-    data class Got(val ids: List<String>) : Mail
+    data class Got(val ids: List<String>, override val push: Boolean = false) : Mail
+
+    fun bytes(): ByteArray = when (this) {
+        is Text -> JSONObject().put("kind", "text").put("from", from).put("text", text).put("ts", time)
+        is Got -> JSONObject().put("kind", "got").put("ids", JSONArray(ids))
+    }.put("push", push).toString().toByteArray()
+
+    companion object {
+        /** Null means a kind of message that this version does not know. */
+        fun from(bytes: ByteArray): Mail? {
+            val j = JSONObject(String(bytes))
+            val push = j.optBoolean("push")
+            return when (j.getString("kind")) {
+                "text" -> Text(j.getString("from"), j.getString("text"), j.getLong("ts"), push)
+                "got" -> j.getJSONArray("ids").let { ids -> Got(List(ids.length()) { ids.getString(it) }, push) }
+                else -> null
+            }
+        }
+    }
 }
 
 /** AES-256-GCM, laid out as base64(nonce 12 | ciphertext | tag 16). */
@@ -86,58 +106,71 @@ object Sealed {
     private fun aad(role: String) = "twopin1:$role".toByteArray()
 
     /** Bound to sender and id, so the server cannot return a message to its sender or repeat it under a new id. */
-    private fun mailAad(role: String, id: String) = "twopin1:mail:$role:$id".toByteArray()
+    private fun mailAad(role: String, id: String) = "twopin2:mail:$role:$id".toByteArray()
 
-    /** HKDF-SHA256 without salt: messages get their own key, separate from the one for positions. */
-    private fun mailKey(key: ByteArray): ByteArray {
-        fun hmac(k: ByteArray, data: ByteArray) =
-            Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(k, "HmacSHA256")); doFinal(data) }
-        return hmac(hmac(ByteArray(32), key), "twopin1:mail".toByteArray() + 1)
+    /** Messages get their own key, separate from the one for positions. */
+    private fun mailKey(key: ByteArray) = hkdf(key, ByteArray(32), "twopin2:mail", 32)
+
+    fun hmac(key: ByteArray, data: ByteArray): ByteArray =
+        Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(data) }
+
+    fun hkdf(input: ByteArray, salt: ByteArray, info: String, count: Int): ByteArray {
+        val prk = hmac(salt, input)
+        var block = ByteArray(0)
+        var out = ByteArray(0)
+        var i = 1
+        while (out.size < count) {
+            block = hmac(prk, block + info.toByteArray() + i++.toByte())
+            out += block
+        }
+        return out.copyOf(count)
     }
+
+    /** The name under which ntfy reaches the phone with this role. Both phones know it, and it gives nothing away. */
+    fun topic(key: ByteArray, role: String) =
+        "twopin-" + hkdf(key, ByteArray(32), "twopin2:ntfy:$role", 16).joinToString("") { "%02x".format(it) }
+
+    /** Every packet is filled up with spaces to one of these sizes, which hides its real length. */
+    private val SIZES = listOf(512, 1024, 2048, 5800)
+
+    /** The longest [Mail] that fits. */
+    const val MAX_MAIL = 4000
+
+    /** The outer layer around every packet. It hides who is at which point of the conversation. */
+    fun wrap(packet: JSONObject, key: ByteArray, role: String, id: String): String {
+        val plain = packet.toString().toByteArray()
+        val size = SIZES.first { it >= plain.size }
+        return lock(plain + ByteArray(size - plain.size) { 32 }, mailKey(key), mailAad(role, id))
+    }
+
+    fun unwrap(blob: String, key: ByteArray, role: String, id: String) =
+        JSONObject(String(unlock(blob, mailKey(key), mailAad(role, id))))
 
     fun seal(p: Position, key: ByteArray, role: String): String {
         val json = JSONObject()
             .put("name", p.name).put("lat", p.lat).put("lon", p.lon)
             .put("acc", p.accuracy).put("ts", p.time).put("every", p.everyMinutes)
-        return encrypt(json, key, aad(role))
+        return lock(json.toString().toByteArray(), key, aad(role))
     }
 
-    fun sealMail(m: Mail, key: ByteArray, role: String, id: String): String {
-        val json = when (m) {
-            is Mail.Text -> JSONObject().put("kind", "text").put("from", m.from).put("text", m.text).put("ts", m.time)
-            is Mail.Got -> JSONObject().put("kind", "got").put("ids", JSONArray(m.ids))
-        }
-        return encrypt(json, mailKey(key), mailAad(role, id))
-    }
-
-    /** Null means a kind of message that this version does not know. */
-    fun openMail(blob: String, key: ByteArray, role: String, id: String): Mail? {
-        val j = decrypt(blob, mailKey(key), mailAad(role, id))
-        return when (j.getString("kind")) {
-            "text" -> Mail.Text(j.getString("from"), j.getString("text"), j.getLong("ts"))
-            "got" -> j.getJSONArray("ids").let { ids -> Mail.Got(List(ids.length()) { ids.getString(it) }) }
-            else -> null
-        }
-    }
-
-    private fun encrypt(json: JSONObject, key: ByteArray, aad: ByteArray): String {
+    fun lock(plain: ByteArray, key: ByteArray, aad: ByteArray): String {
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
         cipher.updateAAD(aad)
-        return Base64.getEncoder().encodeToString(nonce + cipher.doFinal(json.toString().toByteArray()))
+        return Base64.getEncoder().encodeToString(nonce + cipher.doFinal(plain))
     }
 
-    private fun decrypt(blob: String, key: ByteArray, aad: ByteArray): JSONObject {
+    fun unlock(blob: String, key: ByteArray, aad: ByteArray): ByteArray {
         val raw = Base64.getDecoder().decode(blob)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, raw, 0, 12))
         cipher.updateAAD(aad)
-        return JSONObject(String(cipher.doFinal(raw, 12, raw.size - 12)))
+        return cipher.doFinal(raw, 12, raw.size - 12)
     }
 
     fun open(blob: String, key: ByteArray, role: String): Position {
-        val j = decrypt(blob, key, aad(role))
+        val j = JSONObject(String(unlock(blob, key, aad(role))))
         return Position(
             j.getString("name"), j.getDouble("lat"), j.getDouble("lon"),
             j.getDouble("acc"), j.getLong("ts"), j.getInt("every"),

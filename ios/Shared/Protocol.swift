@@ -84,6 +84,8 @@ struct Mail: Codable, Equatable {
     var text: String?
     var ts: Int?
     var ids: [String]?
+    /// The sender wants to be alerted through ntfy.
+    var push: Bool?
 }
 
 /// AES-256-GCM, laid out as base64(nonce 12 | ciphertext | tag 16).
@@ -91,24 +93,47 @@ enum Sealed {
     private static func aad(_ role: String) -> Data { Data("twopin1:\(role)".utf8) }
 
     /// Bound to sender and id, so the server cannot return a message to its sender or repeat it under a new id.
-    private static func mailAad(_ role: String, _ id: String) -> Data { Data("twopin1:mail:\(role):\(id)".utf8) }
+    private static func mailAad(_ role: String, _ id: String) -> String { "twopin2:mail:\(role):\(id)" }
 
     /// Messages get their own key, separate from the one for positions.
-    private static func mailKey(_ key: Data) -> SymmetricKey {
+    private static func mailKey(_ key: Data) -> Data { hkdf(key, salt: Data(count: 32), info: "twopin2:mail", count: 32) }
+
+    static func hkdf(_ input: Data, salt: Data, info: String, count: Int) -> Data {
         HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: key), info: Data("twopin1:mail".utf8), outputByteCount: 32
-        )
+            inputKeyMaterial: SymmetricKey(data: input), salt: salt, info: Data(info.utf8), outputByteCount: count
+        ).withUnsafeBytes { Data($0) }
     }
 
-    static func sealMail(_ m: Mail, key: Data, role: String, id: String) throws -> String {
-        let box = try AES.GCM.seal(JSONEncoder().encode(m), using: mailKey(key), authenticating: mailAad(role, id))
-        return box.combined!.base64EncodedString()
+    /// The name under which ntfy reaches the phone with this role. Both phones know it, and it gives nothing away.
+    static func topic(_ key: Data, role: String) -> String {
+        "twopin-" + hkdf(key, salt: Data(count: 32), info: "twopin2:ntfy:\(role)", count: 16)
+            .map { String(format: "%02x", $0) }.joined()
     }
 
-    static func openMail(_ blob: String, key: Data, role: String, id: String) throws -> Mail {
+    /// Every packet is filled up with spaces to one of these sizes, which hides its real length.
+    private static let sizes = [512, 1024, 2048, 5800]
+    /// The longest Mail that fits.
+    static let maxMail = 4000
+
+    /// The outer layer around every packet. It hides who is at which point of the conversation.
+    static func wrap(_ packet: some Encodable, key: Data, role: String, id: String) throws -> String {
+        var plain = try JSONEncoder().encode(packet)
+        guard let size = sizes.first(where: { $0 >= plain.count }) else { throw Problem("This message is too long.") }
+        plain += Data(repeating: 32, count: size - plain.count)
+        return try lock(plain, key: mailKey(key), aad: mailAad(role, id))
+    }
+
+    static func unwrap<T: Decodable>(_ type: T.Type, _ blob: String, key: Data, role: String, id: String) throws -> T {
+        try JSONDecoder().decode(type, from: unlock(blob, key: mailKey(key), aad: mailAad(role, id)))
+    }
+
+    static func lock(_ plain: Data, key: Data, aad: String) throws -> String {
+        try AES.GCM.seal(plain, using: SymmetricKey(data: key), authenticating: Data(aad.utf8)).combined!.base64EncodedString()
+    }
+
+    static func unlock(_ blob: String, key: Data, aad: String) throws -> Data {
         guard let raw = Data(base64Encoded: blob) else { throw Problem("Damaged data from the server") }
-        let json = try AES.GCM.open(.init(combined: raw), using: mailKey(key), authenticating: mailAad(role, id))
-        return try JSONDecoder().decode(Mail.self, from: json)
+        return try AES.GCM.open(.init(combined: raw), using: SymmetricKey(data: key), authenticating: Data(aad.utf8))
     }
 
     static func seal(_ p: Position, key: Data, role: String) throws -> String {
@@ -147,7 +172,12 @@ enum Api {
     }
 
     struct Mailbox: Decodable {
-        struct Envelope: Decodable { let id: String; let d: String }
+        struct Envelope: Decodable {
+            let id: String
+            let d: String
+            /// ntfy has already alerted this phone.
+            let p: Bool?
+        }
         let e: String
         let m: [Envelope]
     }
@@ -161,8 +191,12 @@ enum Api {
     }
 
     /// Puts a sealed message into the other phone's mailbox. Returns the epoch of the server.
-    static func putMail(_ p: Pairing, id: String, blob: String) async throws -> String {
-        let data = try await call(p, "PUT", "mail/\(p.partnerRole)/\(id)", JSONEncoder().encode(Body(d: blob)))
+    /// With alert, the server tells ntfy if the other phone does not fetch the message within seconds.
+    static func putMail(_ p: Pairing, id: String, blob: String, alert: Bool) async throws -> String {
+        let data = try await call(
+            p, "PUT", "mail/\(p.partnerRole)/\(id)", JSONEncoder().encode(Body(d: blob)),
+            topic: alert ? Sealed.topic(p.key, role: p.partnerRole) : nil
+        )
         return try JSONDecoder().decode(Epoch.self, from: data ?? Data()).e
     }
 
@@ -179,7 +213,7 @@ enum Api {
     private static let oldServer = "The server needs the update for messages"
 
     private static func call(
-        _ p: Pairing, _ method: String, _ slot: String, _ body: Data?, timeout: Double = 20
+        _ p: Pairing, _ method: String, _ slot: String, _ body: Data?, timeout: Double = 20, topic: String? = nil
     ) async throws -> Data? {
         guard let url = URL(string: "\(p.url)/v1/\(slot)") else { throw Problem("The server address is invalid") }
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
@@ -187,6 +221,7 @@ enum Api {
         r.httpBody = body
         r.setValue("Bearer \(p.token)", forHTTPHeaderField: "Authorization")
         if body != nil { r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if let topic { r.setValue(topic, forHTTPHeaderField: "X-Notify") }
         let (data, response) = try await URLSession.shared.data(for: r)
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200: return data

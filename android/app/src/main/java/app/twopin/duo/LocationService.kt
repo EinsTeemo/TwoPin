@@ -48,7 +48,6 @@ class LocationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Store.init(this)
-        Chat.init(this)
         try {
             ServiceCompat.startForeground(
                 this, 1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
@@ -84,13 +83,10 @@ class LocationService : Service() {
             wakeLock?.acquire(period + 5 * 60_000L)
             shareOnce()
             scope.launch { PartnerWidget.update(applicationContext) }
-            Chat.check()
             while (true) {
                 val left = started + period - SystemClock.elapsedRealtime()
                 if (left <= 0) break
-                // During a conversation the server is asked to answer as soon as a message arrives.
-                if (Chat.live && left > 30_000 && Chat.check(wait = 25)) continue
-                delay(minOf(left, if (Chat.live) 5_000L else 30_000L))
+                delay(minOf(left, 30_000L))
             }
         }
     }
@@ -187,12 +183,15 @@ class LocationService : Service() {
     }
 }
 
-/** Resumes sharing after a reboot or an app update. */
+/** Resumes sharing and the chat after a reboot or an app update. */
 class RestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Store.init(context)
         val s = Store.state.value
-        if (s.pairing != null) MailJob.schedule(context)
+        if (s.pairing != null) {
+            MailJob.schedule(context)
+            ChatService.start(context)
+        }
         if (s.sharing && s.pairing != null) {
             runCatching { LocationService.start(context) }
         }

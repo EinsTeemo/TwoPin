@@ -56,6 +56,10 @@ struct ChatView: View {
 
     private var input: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !chat.ready {
+                Text("Waiting for the other phone. Open the new TwoPin version there once, so that both can agree on their keys.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if let problem = problem ?? chat.problem { Text(problem).font(.footnote).foregroundStyle(.red) }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Message", text: $text, axis: .vertical)

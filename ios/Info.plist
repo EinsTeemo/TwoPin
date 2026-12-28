@@ -6,6 +6,11 @@
 	<array><string>location</string><string>fetch</string></array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array><string>app.twopin.duo.messages</string></array>
+	<key>CFBundleURLTypes</key>
+	<array><dict>
+		<key>CFBundleURLName</key><string>app.twopin.duo</string>
+		<key>CFBundleURLSchemes</key><array><string>twopin</string></array>
+	</dict></array>
 	<key>NSAppTransportSecurity</key>
 	<dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>
