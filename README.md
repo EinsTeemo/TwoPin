@@ -139,7 +139,7 @@ After unpairing, the topic changes. Set up the alerts again then.
 - The server can see when messages are sent, but not what they say.
 - ntfy.sh sees your server's address, the time and a random-looking topic name, never the text or a name.
 - The pairing code proves who is who. Someone who has it and also controls the server or the connection could pretend to be the other phone. If it may have leaked, unpair both phones and pair them with a new code.
-- The history is only on the two phones and not in backups. It is protected by the phone's own encryption, so anyone who can unlock a phone can read it. Unpairing, or deleting the app, deletes it. "Delete all" clears it on that phone only.
+- The history is only on the two phones and not in backups. It is protected by the phone's own encryption, so anyone who can unlock a phone can read it. Unpairing, or deleting the app, deletes it.
 
 ## Good to know
 

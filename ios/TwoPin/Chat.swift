@@ -29,9 +29,9 @@ final class Chat: ObservableObject {
     private struct Saved: Codable {
         var messages: [Message] = []
         var unread = 0
-        /// Received messages that were deleted here. A repeated delivery must not bring them back.
-        var deleted: [String] = []
-        var keys: Keys? // optional, because older files do not have it
+        // Optional, because older files do not have them.
+        var keys: Keys?
+        var peer: String?
     }
 
     @Published private var saved = Saved()
@@ -39,6 +39,8 @@ final class Chat: ObservableObject {
     @Published var isOpen = false
     var messages: [Message] { saved.messages }
     var unread: Int { saved.unread }
+    /// The name of the other person, also for times when that phone shares no location.
+    var peer: String? { saved.peer }
     /// Both phones have agreed on keys.
     var ready: Bool { saved.keys?.session != nil }
 
@@ -82,12 +84,8 @@ final class Chat: ObservableObject {
         inBackground { await self.attempt { try await self.push(pairing) } }
     }
 
-    func deleteAll() throws {
-        try change {
-            $0.deleted = Array(($0.deleted + $0.messages.filter { !$0.mine }.map(\.id)).suffix(5000))
-            $0.messages = []
-            $0.unread = 0
-        }
+    func meet(_ name: String) {
+        if !name.isEmpty, name != peer { try? change { $0.peer = name } }
     }
 
     /// Unpairing: nothing stays on this phone, and what still waits on the server is removed.
@@ -241,10 +239,10 @@ final class Chat: ObservableObject {
     private func pull(_ pairing: Pairing, wait: Int) async throws -> String? {
         let box = try await Api.fetchMail(pairing, wait: wait)
         guard Sharer.shared.pairing == pairing else { return nil } // unpaired in the meantime
-        let known = Set(messages.map(\.id) + saved.deleted)
+        let known = Set(messages.map(\.id))
         var stored: [String] = [], finished: [String] = [], new: [Message] = []
         var delivered = Set<String>()
-        var sender = "TwoPin"
+        var sender = peer ?? "TwoPin"
         var unreadable = false, alerted = false
         var keys = saved.keys ?? Keys()
         var changed = false
@@ -308,6 +306,7 @@ final class Chat: ObservableObject {
                     s.messages[i].blob = nil
                 }
                 s.messages += new
+                if !new.isEmpty { s.peer = sender }
                 s.unread = visible ? 0 : s.unread + new.count
             }
         }

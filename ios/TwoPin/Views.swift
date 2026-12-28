@@ -78,8 +78,8 @@ struct HomeView: View {
         panes
         // On the inner display of an iPhone Duo held wide, the chat takes the place of the settings instead.
         .sheet(isPresented: Binding(get: { chat.isOpen && !wide }, set: { if !$0, !wide { chat.isOpen = false } })) {
-            NavigationStack { ChatView(name: partner?.name) }
-                .environmentObject(chat)
+            NavigationStack { ChatView() }
+                .environmentObject(chat).environmentObject(sharer)
                 .tint(Color.twoPin)
         }
         .sheet(isPresented: $showAlerts) { AlertsView(pairing: pairing).environmentObject(chat).tint(Color.twoPin) }
@@ -109,7 +109,7 @@ struct HomeView: View {
                     if !wide {
                         map
                     } else if chat.isOpen {
-                        NavigationStack { ChatView(name: partner?.name) }
+                        NavigationStack { ChatView() }
                     } else {
                         settings
                     }
@@ -211,7 +211,7 @@ struct HomeView: View {
                 if let p = partner { center(on: p) }
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(partner?.name ?? "Other phone").font(.title3.bold())
+                    Text(partner?.name ?? chat.peer ?? "Other phone").font(.title3.bold())
                     if let p = partner {
                         Text("\(ago(p.date, now)) · within \(Int(p.accuracy)) m · \(p.rhythm)")
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -279,6 +279,7 @@ struct HomeView: View {
             }
             if new != partner { WidgetCenter.shared.reloadAllTimelines() }
             partner = new
+            if let new { chat.meet(new.name) }
         } catch {
             if !Task.isCancelled { fetchProblem = "Could not refresh: \(error.localizedDescription)" }
         }

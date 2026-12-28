@@ -50,11 +50,11 @@ data class Message(
 data class ChatState(
     val messages: List<Message> = emptyList(),
     val unread: Int = 0,
-    /** Received messages that were deleted here. A repeated delivery must not bring them back. */
-    val deleted: List<String> = emptyList(),
     val keys: Keys = Keys(),
     /** The other phone wants to be alerted through ntfy. */
     val alert: Boolean = false,
+    /** The name of the other person. */
+    val peer: String? = null,
     val problem: String? = null,
 )
 
@@ -104,7 +104,6 @@ object Chat {
         try {
             val json = JSONObject(file.readFully().decodeToString())
             val list = json.getJSONArray("messages")
-            val gone = json.getJSONArray("deleted")
             flow.value = ChatState(
                 List(list.length()) { i ->
                     val m = list.getJSONObject(i)
@@ -115,9 +114,9 @@ object Chat {
                     )
                 },
                 json.getInt("unread"),
-                List(gone.length()) { gone.getString(it) },
                 json.optJSONObject("keys")?.let(Keys::from) ?: Keys(),
                 json.optBoolean("alert"),
+                json.optString("peer").ifEmpty { null },
             )
         } catch (e: Exception) {
             Log.w(TAG, "Could not read the chat", e)
@@ -138,11 +137,9 @@ object Chat {
         return true
     }
 
-    fun deleteAll() = change { s ->
-        s.copy(
-            messages = emptyList(), unread = 0,
-            deleted = (s.deleted + s.messages.filter { !it.mine }.map { it.id }).takeLast(5000),
-        )
+    /** Remembers the name of the other person, also for times when that phone shares no location. */
+    fun meet(name: String) {
+        if (name.isNotBlank() && name != flow.value.peer) change { it.copy(peer = name) }
     }
 
     /** Unpairing: nothing stays on this phone, and what still waits on the server is removed. */
@@ -265,7 +262,7 @@ object Chat {
         var keys = before
         var alert = flow.value.alert
         val now = System.currentTimeMillis() / 1000
-        val known = flow.value.run { messages.mapTo(HashSet()) { it.id } + deleted }
+        val known = flow.value.run { messages.mapTo(HashSet()) { it.id } }
         for (envelope in box.waiting) {
             val packet = try {
                 Sealed.unwrap(envelope.blob, pairing.key, pairing.partnerRole, envelope.id)
@@ -313,7 +310,7 @@ object Chat {
             change { s ->
                 s.copy(
                     messages = s.messages.map { if (it.mine && it.id in delivered) it.copy(delivered = true, blob = null) else it } + new,
-                    keys = keys, alert = alert,
+                    keys = keys, alert = alert, peer = sender.ifBlank { null } ?: s.peer,
                     unread = if (visible) 0 else s.unread + new.size,
                 )
             }
@@ -362,8 +359,8 @@ object Chat {
                     .put("blob", m.blob).put("session", m.session),
             )
         }
-        val json = JSONObject().put("messages", list).put("unread", next.unread).put("deleted", JSONArray(next.deleted))
-            .put("keys", next.keys.json()).put("alert", next.alert)
+        val json = JSONObject().put("messages", list).put("unread", next.unread)
+            .put("keys", next.keys.json()).put("alert", next.alert).put("peer", next.peer)
         val out = file.startWrite()
         try {
             out.write(json.toString().toByteArray())

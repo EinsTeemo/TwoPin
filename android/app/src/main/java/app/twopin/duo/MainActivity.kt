@@ -97,7 +97,9 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) openChatFrom(intent) else chatOpen = savedInstanceState.getBoolean("chat")
         setContent {
             val colors = if (isSystemInDarkTheme()) {
-                darkColorScheme(primary = Color(0xFF5AD1C4), secondaryContainer = Color(0xFF1F4E52))
+                darkColorScheme(
+                    primary = Color(0xFF5AD1C4), onPrimary = Color(0xFF00302C), secondaryContainer = Color(0xFF1F4E52),
+                )
             } else {
                 lightColorScheme(primary = Color(0xFF0B7A75), secondaryContainer = Color(0xFFCDEBE8))
             }
@@ -217,6 +219,7 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
             if (p == null || p.time >= (partner?.time ?: 0)) partner = p
             loaded = true
             fetchProblem = null
+            if (p != null) Chat.meet(p.name)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -290,11 +293,12 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val p = partner
+            val chat by Chat.state.collectAsState()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(
                     Modifier.weight(1f).clickable(enabled = p != null, onClickLabel = "Center the map") { centered++ },
                 ) {
-                    Text(p?.name ?: "Other phone", style = MaterialTheme.typography.titleLarge)
+                    Text(p?.name ?: chat.peer ?: "Other phone", style = MaterialTheme.typography.titleLarge)
                     Text(
                         when {
                             p != null -> "${ago(p.time, now)} · within ${p.accuracy.toInt()} m · " +
@@ -312,8 +316,7 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(::updateNow, enabled = !updating) { Text(if (updating) "Updating…" else "Update now") }
-                val unread = Chat.state.collectAsState().value.unread
-                if (unread > 0) Button(openChat) { Text("Messages ($unread new)") }
+                if (chat.unread > 0) Button(openChat) { Text("Messages (${chat.unread} new)") }
                 else FilledTonalButton(openChat) { Text("Messages") }
             }
 
