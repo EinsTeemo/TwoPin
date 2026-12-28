@@ -2,6 +2,7 @@
 agp = "9.4.1"
 kotlin = "2.2.10"
 composeBom = "2026.02.01"
+coil = "3.3.0"
 
 [libraries]
 core-ktx = { group = "androidx.core", name = "core-ktx", version = "1.19.1" }
@@ -11,6 +12,9 @@ compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = 
 compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 play-location = { group = "com.google.android.gms", name = "play-services-location", version = "21.4.0" }
 maplibre = { group = "org.maplibre.gl", name = "android-sdk", version = "13.8.1" }
+coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
+coil-gif = { group = "io.coil-kt.coil3", name = "coil-gif", version.ref = "coil" }
+coil-network = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
 junit = { group = "junit", name = "junit", version = "4.13.2" }
 json = { group = "org.json", name = "json", version = "20240303" }
 

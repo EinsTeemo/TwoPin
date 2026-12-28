@@ -3,7 +3,7 @@ components below, which keep their own licenses.
 
 - MapLibre Native for Android 13.8.1: BSD 2-Clause, full text and its bundled components in part 1 and 2
 - AndroidX and Jetpack Compose, Kotlin standard library, kotlinx.coroutines, kotlinx.serialization,
-  OkHttp, Okio, Gson, Timber, Guava ListenableFuture, JSpecify, JetBrains annotations:
+  Coil 3.3.0, Accompanist, OkHttp, Okio, Gson, Timber, Guava ListenableFuture, JSpecify, JetBrains annotations:
   Apache License 2.0, full text in part 3
 - Google Play services (location, base, basement, tasks): Android Software Development Kit License,
   https://developer.android.com/studio/terms.html

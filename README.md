@@ -1,6 +1,6 @@
 # TwoPin
 
-Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval. The iPhone also has an optional Battery saver. The two phones can also chat with each other.
+Two phones, one iPhone and one Android, send each other their location every 5, 10, 15 or 20 minutes. Each phone chooses its own interval. The iPhone also has an optional Battery saver. The two phones can also chat with each other and send photos and GIFs.
 
 > **Disclaimer:** This tool has been fully written by AI. It has not had an independent code or security review. Use it at your own risk.
 
@@ -10,7 +10,7 @@ Two phones, one iPhone and one Android, send each other their location every 5, 
 
 The finished Android app (`TwoPin-android.apk`) and the source are on the [Releases page](https://github.com/EinsTeemo/TwoPin/releases/latest). There is no ready-made iPhone app, because Apple requires you to sign it with your own account in Xcode.
 
-Positions and messages are encrypted on the phone (AES-256-GCM), and every message has its own key. The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. Messages stay in memory only until the other phone has stored them. The server never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened. If you switch on message alerts for the iPhone, ntfy.sh learns that a message is waiting, but not what it says.
+Positions, messages, photos and profile photos are encrypted on the phone (AES-256-GCM), and every message and photo has its own key. The server holds only the newest encrypted position of each phone, in memory, for at most 24 hours. Messages and photos stay in memory only until the other phone has stored them. The server never gets the key. The maps come from Apple and openfreemap.org, so those services see which map area is opened. If you switch on message alerts for the iPhone, ntfy.sh learns that a message is waiting, but not what it says. If you set up the GIF search, KLIPY sees what you search for and which GIFs the two phones load.
 
 ## 1. Linux server
 
@@ -106,7 +106,12 @@ Before you switch it on:
 
 ## 7. Messages
 
-**Messages** opens the chat. It works whether location sharing is on or off. Both phones and the server need version 1.3. To update a server, copy the `server` folder to it again and run `sudo sh install.sh`; the access token and the web server settings stay as they are.
+**Messages** opens the chat. It works whether location sharing is on or off. Both phones and the server need version 1.3. To update a server, copy the `server` folder to it again, then run in it:
+
+- with nginx: `sudo sh setup-nginx.sh loc.example.com other-site.example.com`, as in part 1. This also updates TwoPin's own nginx file, because nginx otherwise rejects photos.
+- with Caddy: `sudo sh install.sh`
+
+The access token stays the same.
 
 After the update, open TwoPin once on both phones. They then agree on their keys by themselves; you do not have to pair again. Until that has happened, messages show "Waiting to send".
 
@@ -115,6 +120,22 @@ What happens to a message:
 1. It is encrypted on your phone and waits in the server's memory. It is never written to the server's disk.
 2. The other phone stores it, sends back an encrypted confirmation and deletes it from the server. Your phone then shows "Delivered".
 3. If the other phone cannot be reached, the server deletes the message after 7 days. If that happens or the server restarts, your phone uploads it again the next time it connects.
+
+### Photos, GIFs and pins
+
+- **Photos:** tap +, choose up to five and send them. They appear in the chat; a tap enlarges one, and the arrow at the top right saves it to your photos. TwoPin shrinks photos to at most 2048 pixels and removes the location and camera details. GIFs from your own photos are sent unchanged, up to 8 MB.
+- **Profile photo:** choose it under **My profile photo** on the main screen. The other phone gets it like a message.
+- **Pins:** hold a message and choose **Pin**. The pin at the top right lists all pinned messages, and a tap jumps to one. Both phones share the same pins.
+- **Jump down:** when you read older messages, an arrow at the bottom right takes you back. It is coloured when something new has arrived.
+
+A photo is deleted from the server's memory as soon as the other phone has stored it, at the latest after 7 days.
+
+**GIF search** uses [KLIPY](https://klipy.com) and needs a free key of your own:
+
+1. Create an account at [partner.klipy.com](https://partner.klipy.com), then API Keys > Add Platform, and create a key. A test key allows 100 requests per hour.
+2. In the chat, tap **GIF** and paste the key. The other phone gets it by itself.
+
+GIFs from the search are not stored. Both phones load them from KLIPY each time, so KLIPY sees the phones' internet addresses. Without a key, no GIF search is made.
 
 ### Android
 
@@ -135,7 +156,7 @@ After unpairing, the topic changes. Set up the alerts again then.
 ### How it is protected
 
 - The keys follow Signal's [Double Ratchet](https://signal.org/docs/specifications/doubleratchet/). Every message gets a new key that is deleted after use, and both phones keep mixing in fresh random keys. Someone who gets hold of the pairing code later cannot read recorded older messages with it. This is an own implementation of that design with the encryption functions of iOS and Android, not Signal's code.
-- Every message is padded to one of four sizes, so the server sees only a rough size class.
+- Every message is padded to one of four sizes, so the server sees only a rough size class. For photos it sees the approximate size.
 - The server can see when messages are sent, but not what they say.
 - ntfy.sh sees your server's address, the time and a random-looking topic name, never the text or a name.
 - The pairing code proves who is who. Someone who has it and also controls the server or the connection could pretend to be the other phone. If it may have leaked, unpair both phones and pair them with a new code.

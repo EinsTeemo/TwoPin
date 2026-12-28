@@ -41,6 +41,9 @@ dependencies {
     implementation(libs.lifecycle.runtime)
     implementation(libs.play.location)
     implementation(libs.maplibre)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
+    implementation(libs.coil.network)
     testImplementation(libs.junit)
     testImplementation(libs.json)
 }

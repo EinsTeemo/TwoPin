@@ -1,6 +1,7 @@
 #!/bin/sh
-# One-time setup of TwoPin behind an nginx that already serves other sites (needs certbot).
+# Setup of TwoPin behind an nginx that already serves other sites (needs certbot).
 # Run on the server:  sudo sh setup-nginx.sh loc.example.com [other-site.example.com]
+# Run it again to update an existing installation. The access token stays the same.
 # Expects nginx's default site in /var/www/html, which certbot uses to prove the domain is yours.
 # Adds one nginx file and edits no others. If the other site stops answering as before, it is undone.
 set -eu
@@ -30,6 +31,8 @@ certbot certonly --webroot -w /var/www/html -d "$D" --non-interactive --keep-unt
   --deploy-hook "systemctl reload nginx" || fail "no certificate; nginx was not changed"
 
 echo "== 3/3 nginx"
+NEW=yes
+[ ! -e "$CONF" ] || NEW=no
 [ ! -e "$CONF" ] || cp -p "$CONF" /root/twopin-nginx.bak
 sed "s/@DOMAIN@/$D/g" > "$CONF" <<'N'
 # TwoPin location relay
@@ -42,6 +45,13 @@ server {
     access_log off;
     client_max_body_size 8k;
     location / {
+        proxy_pass http://127.0.0.1:8787;
+    }
+    # Encrypted photos. They are passed on directly, so that nginx does not park them on the disk.
+    location /v1/file/ {
+        client_max_body_size 9m;
+        proxy_request_buffering off;
+        proxy_buffering off;
         proxy_pass http://127.0.0.1:8787;
     }
 }
@@ -73,5 +83,6 @@ rm -f /root/twopin-nginx.bak
 
 echo
 echo "DONE. https://$D works. Other site after the setup: $AFTER"
+[ "$NEW" = yes ] || exit 0
 echo "Access token for the first phone (keep it private):"
 cat /etc/twopin/token

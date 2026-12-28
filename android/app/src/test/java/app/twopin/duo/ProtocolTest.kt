@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -165,6 +166,51 @@ class ProtocolTest {
         assertNotEquals(before, p.keys["a"]!!.session!!.id)
         assertEquals(1, p.receive("a", late, "late"))
         p.talk()
+    }
+
+    private val photo = Media("0123456789abcdef".repeat(2), java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 7 }), null, 800, 600)
+
+    @Test fun files() {
+        for (size in listOf(0, 1, 65532, 65533, 300_000, Sealed.MAX_FILE)) {
+            val data = ByteArray(size) { it.toByte() }
+            val sealed = Sealed.lockFile(data, photo)
+            assertEquals(28, sealed.size % 65536)
+            assertTrue(sealed.size <= 8 * 1024 * 1024)
+            assertArrayEquals(data, Sealed.unlockFile(sealed, photo))
+        }
+        val sealed = Sealed.lockFile(ByteArray(10), photo)
+        assertThrows(Exception::class.java) { Sealed.unlockFile(sealed, photo.copy(id = "f".repeat(32))) }
+        assertThrows(Exception::class.java) { Sealed.unlockFile(sealed.also { it[40]++ }, photo) }
+    }
+
+    @Test fun mediaIsChecked() {
+        assertEquals(photo, Media.from(photo.json()))
+        val gif = Media(null, null, "https://static.klipy.com/x/a.webp", 10, 10, true)
+        assertEquals(gif, Media.from(gif.json()))
+        for (bad in listOf(
+            photo.copy(id = "../chat.json"), photo.copy(key = "AAAA"), photo.copy(key = null), photo.copy(w = 0),
+            gif.copy(url = "http://static.klipy.com/a"), gif.copy(url = "https://klipy.com.example.com/a"),
+            gif.copy(url = "https://x@static.klipy.com/a"), gif.copy(url = "file:///a"), gif.copy(id = photo.id),
+        )) assertNull(Media.from(bad.json()))
+    }
+
+    @Test fun mailKinds() {
+        for (m in listOf(
+            Mail.Text("Sam", "Look", 5, media = photo), Mail.Text("Sam", "", 5, kind = Mail.FACE),
+            Mail.Text("Sam", "", 5, kind = Mail.PIN, ref = "abc", on = true), Mail.Text("Sam", "k", 5, kind = Mail.KEY),
+        )) assertEquals(m, Mail.from(m.bytes()))
+        assertNull(Mail.from("""{"kind":"later"}""".toByteArray()))
+    }
+
+    @Test fun klipyAnswer() {
+        fun f(name: String, w: Int) = """{"webp":{"url":"https://static.klipy.com/$name.webp","width":$w,"height":90,"size":1}}"""
+        val page = Klipy.parse(
+            """{"result":true,"data":{"data":[{"title":"Hi","file":{"hd":${f("hd", 400)},"md":${f("md", 300)},"sm":${f("sm", 100)}}},""" +
+                """{"type":"ad"},{"title":"x","file":{"sm":{"webp":{"url":"https://example.com/a","width":1,"height":1}}}}],"has_next":true}}""",
+        )
+        assertTrue(page.more)
+        assertEquals("https://static.klipy.com/sm.webp", page.gifs.single().small.url)
+        assertEquals("https://static.klipy.com/md.webp", page.gifs.single().large.url)
     }
 
     @Test fun topicIsStable() {

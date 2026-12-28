@@ -3,6 +3,7 @@ package app.twopin.duo
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
@@ -73,27 +74,71 @@ data class Position(
     fun isOverdue(now: Long) = everyMinutes > 0 && now - time > everyMinutes * 120 + 60
 }
 
+/**
+ * A photo or GIF of a message. Either a file with its own [id] and [key], which passes through the server encrypted,
+ * or a GIF from KLIPY with its [url], which both phones load directly from there.
+ */
+data class Media(val id: String?, val key: String?, val url: String?, val w: Int, val h: Int, val gif: Boolean = false) {
+    fun json(): JSONObject = JSONObject().put("id", id).put("key", key).put("url", url).put("w", w).put("h", h).put("gif", gif)
+
+    companion object {
+        private val ID = Regex("[0-9a-f]{32}")
+
+        /** Null if anything about it is not as expected. The id becomes a file name, and the address is opened. */
+        fun from(j: JSONObject): Media? {
+            val m = Media(
+                j.optString("id").ifEmpty { null }, j.optString("key").ifEmpty { null }, j.optString("url").ifEmpty { null },
+                j.optInt("w"), j.optInt("h"), j.optBoolean("gif"),
+            )
+            val file = m.id?.matches(ID) == true && runCatching { Base64.getDecoder().decode(m.key).size == 32 }.getOrDefault(false)
+            return m.takeIf { m.w in 1..100_000 && m.h in 1..100_000 && if (m.url == null) file else m.id == null && isKlipy(m.url) }
+        }
+
+        fun isKlipy(url: String): Boolean {
+            val u = runCatching { URI(url) }.getOrNull() ?: return false
+            return u.scheme == "https" && u.host?.endsWith(".klipy.com") == true && u.port == -1 && u.userInfo == null
+        }
+    }
+}
+
 /** What travels through the mailbox of the other phone. push: the sender wants to be alerted through ntfy. */
 sealed interface Mail {
     val push: Boolean
 
-    data class Text(val from: String, val text: String, val time: Long, override val push: Boolean = false) : Mail
+    /**
+     * A message of the chat, or something that is delivered like one but not shown as one. See [kind]:
+     * [FACE] is the sender's profile photo (none: removed), [PIN] pins or unpins the message [ref],
+     * and [KEY] is the access key for KLIPY.
+     */
+    data class Text(
+        val from: String, val text: String, val time: Long, override val push: Boolean = false,
+        val kind: String = TEXT, val media: Media? = null, val ref: String? = null, val on: Boolean = false,
+    ) : Mail
 
     /** Confirms that these messages are stored on the receiving phone. */
     data class Got(val ids: List<String>, override val push: Boolean = false) : Mail
 
     fun bytes(): ByteArray = when (this) {
-        is Text -> JSONObject().put("kind", "text").put("from", from).put("text", text).put("ts", time)
+        is Text -> JSONObject().put("kind", kind).put("from", from).put("text", text).put("ts", time)
+            .put("media", media?.json()).put("ref", ref).put("on", if (kind == PIN) on else null)
         is Got -> JSONObject().put("kind", "got").put("ids", JSONArray(ids))
     }.put("push", push).toString().toByteArray()
 
     companion object {
+        const val TEXT = "text"
+        const val FACE = "face"
+        const val PIN = "pin"
+        const val KEY = "key"
+
         /** Null means a kind of message that this version does not know. */
         fun from(bytes: ByteArray): Mail? {
             val j = JSONObject(String(bytes))
             val push = j.optBoolean("push")
-            return when (j.getString("kind")) {
-                "text" -> Text(j.getString("from"), j.getString("text"), j.getLong("ts"), push)
+            return when (val kind = j.getString("kind")) {
+                TEXT, FACE, PIN, KEY -> Text(
+                    j.getString("from"), j.optString("text"), j.getLong("ts"), push, kind,
+                    j.optJSONObject("media")?.let(Media::from), j.optString("ref").ifEmpty { null }, j.optBoolean("on"),
+                )
                 "got" -> j.getJSONArray("ids").let { ids -> Got(List(ids.length()) { ids.getString(it) }, push) }
                 else -> null
             }
@@ -153,16 +198,37 @@ object Sealed {
         return lock(json.toString().toByteArray(), key, aad(role))
     }
 
-    fun lock(plain: ByteArray, key: ByteArray, aad: ByteArray): String {
+    private const val BLOCK = 65536
+
+    /** The largest photo or GIF. The server accepts 8 MiB, with padding and encryption. */
+    const val MAX_FILE = 127 * BLOCK - 4
+
+    /** Each file has a random key of its own. Its size is rounded up to a multiple of 64 KiB. */
+    fun lockFile(data: ByteArray, m: Media): ByteArray {
+        val plain = ByteBuffer.allocate((data.size + 4 + BLOCK - 1) / BLOCK * BLOCK).putInt(data.size).put(data).array()
+        return lockRaw(plain, Base64.getDecoder().decode(m.key), "twopin2:file:${m.id}".toByteArray())
+    }
+
+    fun unlockFile(raw: ByteArray, m: Media): ByteArray {
+        val plain = unlockRaw(raw, Base64.getDecoder().decode(m.key), "twopin2:file:${m.id}".toByteArray())
+        val size = ByteBuffer.wrap(plain).int
+        require(size in 0..plain.size - 4)
+        return plain.copyOfRange(4, 4 + size)
+    }
+
+    fun lock(plain: ByteArray, key: ByteArray, aad: ByteArray): String = Base64.getEncoder().encodeToString(lockRaw(plain, key, aad))
+
+    fun unlock(blob: String, key: ByteArray, aad: ByteArray): ByteArray = unlockRaw(Base64.getDecoder().decode(blob), key, aad)
+
+    private fun lockRaw(plain: ByteArray, key: ByteArray, aad: ByteArray): ByteArray {
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
         cipher.updateAAD(aad)
-        return Base64.getEncoder().encodeToString(nonce + cipher.doFinal(plain))
+        return nonce + cipher.doFinal(plain)
     }
 
-    fun unlock(blob: String, key: ByteArray, aad: ByteArray): ByteArray {
-        val raw = Base64.getDecoder().decode(blob)
+    private fun unlockRaw(raw: ByteArray, key: ByteArray, aad: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, raw, 0, 12))
         cipher.updateAAD(aad)

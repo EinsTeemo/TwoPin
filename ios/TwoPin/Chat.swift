@@ -15,6 +15,22 @@ struct Message: Codable, Identifiable, Equatable {
     /// The encrypted form, kept until the message was delivered, and the session it belongs to.
     var blob: String?
     var session: String?
+    /// A kind of Mail. Only Mail.text (or nil, in older files) appears in the chat.
+    var kind: String?
+    var media: Media?
+    /// Whether the photo or GIF of this message is on this phone.
+    var file: FileState?
+    /// For Mail.pin: the message, and whether it is pinned.
+    var ref: String?
+    var on: Bool?
+
+    enum FileState: String, Codable { case loading, gone }
+
+    var hidden: Bool { kind != nil && kind != Mail.text }
+    /// One line for notifications and lists.
+    var summary: String { text.isEmpty ? (media?.isGif == true ? "Sent a GIF" : "Sent a photo") : text }
+    /// What a hidden message is about. Only the newest one about the same thing counts.
+    fileprivate var slot: String { "\(kind ?? "") \(kind == Mail.face ? "\(mine)" : ref ?? "")" }
 
     var date: Date { Date(timeIntervalSince1970: Double(time)) }
 }
@@ -37,7 +53,20 @@ final class Chat: ObservableObject {
     @Published private var saved = Saved()
     @Published private(set) var problem: String?
     @Published var isOpen = false
-    var messages: [Message] { saved.messages }
+    var messages: [Message] { saved.messages.filter { !$0.hidden } }
+    /// Newest pin first.
+    var pinned: [Message] {
+        let pins = saved.messages.filter { $0.kind == Mail.pin && $0.on == true }.sorted { $0.time > $1.time }
+        return pins.compactMap { p in saved.messages.first { $0.id == p.ref } }
+    }
+    /// The profile photo of this person, a file in Files.
+    func face(mine: Bool) -> String? {
+        saved.messages.last { $0.kind == Mail.face && $0.mine == mine }.flatMap { $0.file == nil ? $0.media?.id : nil }
+    }
+    var gifKey: String? { saved.messages.last { $0.kind == Mail.key }.flatMap { $0.text.isEmpty ? nil : $0.text } }
+    /// Photos chosen but not sent yet.
+    @Published var drafts: [Media] = []
+    static let maxDrafts = 5
     var unread: Int { saved.unread }
     /// The name of the other person, also for times when that phone shares no location.
     var peer: String? { saved.peer }
@@ -72,16 +101,51 @@ final class Chat: ObservableObject {
 
     // MARK: Actions of the user
 
-    func send(_ text: String) throws {
-        guard let pairing = Sharer.shared.pairing else { return }
-        let message = Message(
-            id: Self.newID(), mine: true, text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-            time: Int(Date().timeIntervalSince1970)
-        )
-        guard try JSONEncoder().encode(content(message)).count <= Sealed.maxMail else { throw Problem("This message is too long.") }
-        try change { $0.messages.append(message) }
+    /// The text goes with the first of the photos.
+    func send(_ text: String, media: [Media] = []) throws {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var new = media.map { own("", media: $0) }
+        if new.isEmpty { new = [own(text)] } else { new[0].text = text }
+        guard try JSONEncoder().encode(content(new[0])).count <= Sealed.maxMail else { throw Problem("This message is too long.") }
+        try add(new)
         lastActivity = Date()
+    }
+
+    /// The photo beside the own messages, on both phones. Nil removes it.
+    func setFace(_ media: Media?) throws { try add([own("", kind: Mail.face, media: media)]) }
+
+    /// Pins are the same on both phones.
+    func pin(_ m: Message, _ on: Bool) {
+        var pin = own("", kind: Mail.pin)
+        pin.ref = m.id
+        pin.on = on
+        try? add([pin])
+    }
+
+    /// The key for the GIF search. The other phone gets it too, so that it has to be entered only once.
+    func setGifKey(_ key: String) throws { try add([own(key, kind: Mail.key)]) }
+
+    private func own(_ text: String, kind: String? = nil, media: Media? = nil) -> Message {
+        Message(id: Self.newID(), mine: true, text: text, time: Int(Date().timeIntervalSince1970), kind: kind, media: media)
+    }
+
+    private func add(_ new: [Message]) throws {
+        guard let pairing = Sharer.shared.pairing else { return }
+        try change { s in
+            for var m in new {
+                // Later than what it replaces, even if the clocks of the phones differ.
+                if m.hidden, let old = s.messages.filter({ $0.hidden && $0.slot == m.slot }).map(\.time).max() { m.time = max(m.time, old + 1) }
+                s.messages.append(m)
+            }
+            s.messages = Self.newest(s.messages)
+        }
         inBackground { await self.attempt { try await self.push(pairing) } }
+    }
+
+    private static func newest(_ all: [Message]) -> [Message] {
+        let last = Dictionary(grouping: all.filter(\.hidden), by: \.slot).values
+            .compactMap { $0.max { ($0.time, $0.id) < ($1.time, $1.id) }?.id }
+        return all.filter { !$0.hidden || last.contains($0.id) }
     }
 
     func meet(_ name: String) {
@@ -93,6 +157,8 @@ final class Chat: ObservableObject {
         pulling?.cancel()
         try? FileManager.default.removeItem(at: file)
         saved = Saved()
+        drafts = []
+        Files.keepOnly([])
         problem = nil
         isOpen = false
         UserDefaults.standard.removeObject(forKey: "ntfy") // the next pairing has a different topic
@@ -175,15 +241,26 @@ final class Chat: ObservableObject {
                 s.keys = keys
             }
         }
-        try await push(pairing)
-        try await tellAlerts()
-        guard pulling == nil else { return }
+        // What the server does not take must not keep this phone from receiving.
+        var refused: Problem?
+        do {
+            try await push(pairing)
+            try await tellAlerts()
+        } catch let error as Problem {
+            refused = error
+            problem = error.text
+        }
+        guard pulling == nil else {
+            if let refused { throw refused }
+            return
+        }
         let task = Task { try await self.pull(pairing, wait: wait) }
         pulling = task
         defer { pulling = nil }
         let epoch = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         // After a restart the server has lost waiting messages.
         if let epoch { try await push(pairing, knownEpoch: epoch) }
+        if let refused { throw refused }
     }
 
     /// Uploads new messages, and undelivered ones that the server no longer has.
@@ -192,6 +269,8 @@ final class Chat: ObservableObject {
         pushing = true
         defer { pushing = false }
         var epoch = knownEpoch
+        var refused: Error?
+        var skipped = Set<String>()
         while true {
             let now = Int(Date().timeIntervalSince1970)
             func due(_ at: String?, _ uploaded: Int) -> Bool {
@@ -211,9 +290,12 @@ final class Chat: ObservableObject {
                 continue
             }
             // The text waits until both phones have agreed on keys.
-            guard let session = saved.keys?.session, let m = messages.first(where: {
-                $0.mine && !$0.delivered && ($0.session != session.id || due($0.epoch, $0.uploaded))
-            }) else { return }
+            guard let session = saved.keys?.session, let m = saved.messages.first(where: {
+                $0.mine && !$0.delivered && !skipped.contains($0.id) && ($0.session != session.id || due($0.epoch, $0.uploaded))
+            }) else {
+                if let refused { throw refused }
+                return
+            }
             guard m.session == session.id, let blob = m.blob else {
                 var next = session
                 let blob = try seal(content(m), &next, pairing, m.id)
@@ -226,11 +308,25 @@ final class Chat: ObservableObject {
                 }
                 continue
             }
+            // The photo first, so that it is there when the message arrives.
+            var photoEpoch: String?
+            if let photo = m.media, let id = photo.id, Files.has(id) {
+                do {
+                    let data = try await Task.detached { try Sealed.lockFile(Data(contentsOf: Files.of(id)), photo) }.value
+                    photoEpoch = try await Api.putFile(pairing, id: id, data: data)
+                } catch let error as Problem {
+                    refused = error // other messages can go on
+                    skipped.insert(m.id)
+                    continue
+                }
+                guard Sharer.shared.pairing == pairing else { return }
+            }
             epoch = try await Api.putMail(pairing, id: m.id, blob: blob, alert: false)
             guard Sharer.shared.pairing == pairing else { return }
             try change { s in
                 guard let i = s.messages.firstIndex(where: { $0.id == m.id && $0.blob == blob }) else { return }
-                s.messages[i].epoch = epoch
+                // If the server restarted between the two, the photo is lost and both are sent again.
+                s.messages[i].epoch = photoEpoch ?? epoch
                 s.messages[i].uploaded = now
             }
         }
@@ -239,8 +335,9 @@ final class Chat: ObservableObject {
     private func pull(_ pairing: Pairing, wait: Int) async throws -> String? {
         let box = try await Api.fetchMail(pairing, wait: wait)
         guard Sharer.shared.pairing == pairing else { return nil } // unpaired in the meantime
-        let known = Set(messages.map(\.id))
+        let known = Set(saved.messages.map(\.id))
         var stored: [String] = [], finished: [String] = [], new: [Message] = []
+        var photos: [String: Media] = [:]
         var delivered = Set<String>()
         var sender = peer ?? "TwoPin"
         var unreadable = false, alerted = false
@@ -283,11 +380,16 @@ final class Chat: ObservableObject {
                 }
                 continue
             }
-            if mail.kind == Mail.text, let text = mail.text, let time = mail.ts {
+            if [Mail.text, Mail.face, Mail.pin, Mail.key].contains(mail.kind), let time = mail.ts {
+                let media = mail.media.flatMap { $0.isValid ? $0 : nil }
+                if media?.id != nil { photos[envelope.id] = media }
                 stored.append(envelope.id)
                 sender = mail.from ?? sender
                 if !known.contains(envelope.id) {
-                    new.append(Message(id: envelope.id, mine: false, text: text, time: time))
+                    new.append(Message(
+                        id: envelope.id, mine: false, text: mail.text ?? "", time: time, kind: mail.kind, media: media,
+                        file: media?.id == nil ? nil : .loading, ref: mail.ref, on: mail.on
+                    ))
                     alerted = alerted || envelope.p == true
                 }
             } else {
@@ -297,6 +399,8 @@ final class Chat: ObservableObject {
         }
         new.sort { $0.time < $1.time }
         // Saved first. Only then may the server forget them.
+        // New keys can mean that the other phone lost its data. It gets the profile photo and the key again.
+        let again = saved.keys?.session != nil && keys.session?.id != saved.keys?.session?.id
         if ntfy, keys.session?.id != saved.keys?.session?.id { announce = true } // the other phone may be new
         if changed || !new.isEmpty {
             try change { s in
@@ -305,23 +409,54 @@ final class Chat: ObservableObject {
                     s.messages[i].delivered = true
                     s.messages[i].blob = nil
                 }
-                s.messages += new
+                if again {
+                    for i in s.messages.indices where s.messages[i].mine && [Mail.face, Mail.key].contains(s.messages[i].kind) {
+                        s.messages[i].delivered = false
+                        s.messages[i].blob = nil
+                        s.messages[i].epoch = nil
+                    }
+                }
+                s.messages = Self.newest(s.messages + new)
                 if !new.isEmpty { s.peer = sender }
-                s.unread = visible ? 0 : s.unread + new.count
+                s.unread = visible ? 0 : s.unread + new.filter { !$0.hidden }.count
             }
         }
-        if let last = new.last {
+        if let last = new.last(where: { !$0.hidden }) {
             lastActivity = Date()
-            if !visible { notify(sender, last.text, silent: alerted && ntfy) }
+            if !visible { notify(sender, last.summary, silent: alerted && ntfy) }
         }
-        for start in stride(from: 0, to: stored.count, by: 100) {
-            do {
-                try await confirm(Array(stored[start..<min(start + 100, stored.count)]), pairing)
-            } catch let error as Problem where error.code == 507 {} // a full mailbox must not block this one
+        let current = Dictionary(saved.messages.filter { !$0.mine }.map { ($0.id, $0) }) { a, _ in a }
+        for (id, m) in current where m.media?.id != nil { photos[id] = m.media }
+        let plain = stored.filter { photos[$0] == nil }
+        for start in stride(from: 0, to: plain.count, by: 100) {
+            try await confirmUnlessFull(Array(plain[start..<min(start + 100, plain.count)]), pairing)
         }
-        for id in stored + finished { try await Api.removeMail(pairing, id: id) }
+        for id in plain + finished { try await Api.removeMail(pairing, id: id) }
+        // Photos come last, as they take longest. Until one is stored, it stays on the server with its message.
+        for id in stored {
+            guard let photo = photos[id], let name = photo.id else { continue }
+            if current[id] != nil, !Files.has(name) {
+                let data = try await Api.fetchFile(pairing, id: name)
+                guard Sharer.shared.pairing == pairing else { return nil }
+                // If it is damaged, asking again would not help.
+                let open = await Task.detached { data.flatMap { try? Sealed.unlockFile($0, photo) } }.value
+                guard Sharer.shared.pairing == pairing else { return nil }
+                if let open { try Files.write(name, open) }
+                try change { s in
+                    if let i = s.messages.firstIndex(where: { $0.id == id }) { s.messages[i].file = open == nil ? .gone : nil }
+                }
+            }
+            try await Api.removeFile(pairing, id: name)
+            try await confirmUnlessFull([id], pairing)
+            try await Api.removeMail(pairing, id: id)
+        }
         if unreadable { throw Problem("The other phone uses a different pairing code or TwoPin version.") }
         return box.e
+    }
+
+    /// A full mailbox of the other phone must not block this one.
+    private func confirmUnlessFull(_ ids: [String], _ pairing: Pairing) async throws {
+        do { try await confirm(ids, pairing) } catch let error as Problem where error.code == 507 {}
     }
 
     /// The new state is stored before the receipt is sent, so that no key is ever used twice.
@@ -346,7 +481,10 @@ final class Chat: ObservableObject {
     // MARK: Helpers
 
     private func content(_ m: Message) -> Mail {
-        Mail(kind: Mail.text, from: Sharer.shared.name, text: m.text, ts: m.time, push: ntfy)
+        Mail(
+            kind: m.kind ?? Mail.text, from: Sharer.shared.name, text: m.text, ts: m.time,
+            media: m.media, ref: m.ref, on: m.on, push: ntfy
+        )
     }
 
     private func seal(_ mail: Mail, _ session: inout Session, _ p: Pairing, _ id: String) throws -> String {
@@ -370,6 +508,7 @@ final class Chat: ObservableObject {
             }
         }
         loaded = true
+        Files.keepOnly(Set(saved.messages.compactMap { $0.media?.id }))
     }
 
     /// Writes the file before the new state counts. Encrypted by iOS and left out of backups.
@@ -383,6 +522,9 @@ final class Chat: ObservableObject {
         values.isExcludedFromBackup = true
         var target = file
         try? target.setResourceValues(values)
+        // Files of replaced profile photos.
+        let used = Set(next.messages.compactMap { $0.media?.id })
+        for id in saved.messages.compactMap({ $0.media?.id }) where !used.contains(id) { Files.delete(id) }
         saved = next
     }
 

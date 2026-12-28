@@ -19,6 +19,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -64,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -92,6 +95,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // GIFs of KLIPY must not be stored, so there is no cache on the disk.
+        SingletonImageLoader.setSafe { ImageLoader.Builder(it).diskCache(null).build() }
         Store.init(this)
         Chat.init(this)
         if (savedInstanceState == null) openChatFrom(intent) else chatOpen = savedInstanceState.getBoolean("chat")
@@ -211,6 +216,21 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
     var centered by remember { mutableIntStateOf(0) }
     var updating by remember { mutableStateOf(false) }
     var showPairing by rememberSaveable { mutableStateOf(false) }
+    var faceProblem by remember { mutableStateOf<String?>(null) }
+    val pickFace = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                faceProblem = try {
+                    Chat.setFace(Files.prepareFace(context, uri))
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "This photo cannot be used."
+                }
+            }
+        }
+    }
 
     suspend fun refresh() {
         try {
@@ -295,8 +315,9 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
             val p = partner
             val chat by Chat.state.collectAsState()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Avatar(p?.name ?: chat.peer ?: "Other phone", false, 44, chat.face(false))
                 Column(
-                    Modifier.weight(1f).clickable(enabled = p != null, onClickLabel = "Center the map") { centered++ },
+                    Modifier.weight(1f).padding(start = 12.dp).clickable(enabled = p != null, onClickLabel = "Center the map") { centered++ },
                 ) {
                     Text(p?.name ?: chat.peer ?: "Other phone", style = MaterialTheme.typography.titleLarge)
                     Text(
@@ -360,6 +381,18 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
                     TextButton({ item.fix(context, permissions::launch) }) { Text("Fix") }
                 }
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val face = chat.face(true)
+                Avatar(state.name, true, 44, face)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text("My profile photo", style = MaterialTheme.typography.titleMedium)
+                    faceProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+                if (face != null) TextButton({ runCatching { Chat.setFace(null) } }) { Text("Remove") }
+                TextButton({ pickFace.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                    Text(if (face == null) "Choose" else "Change")
+                }
+            }
             TextButton({ showPairing = true }) { Text("Pairing") }
         }
     }
@@ -375,7 +408,7 @@ private fun HomeScreen(state: AppState, openChat: () -> Unit) {
                             "Anyone with this code can see both locations and take part in the chat, so send it privately and delete the message afterwards."
                     } else {
                         "This phone joined with a pairing code. Unpair to use a different one."
-                    }) + "\n\nUnpairing also deletes the messages on this phone.",
+                    }) + "\n\nUnpairing also deletes the messages and photos on this phone.",
                 )
             },
             confirmButton = {

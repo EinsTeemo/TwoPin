@@ -13,7 +13,7 @@ TOKEN = "x" * 43
 class ServerTest(unittest.TestCase):
     def setUp(self):
         t.slots.clear()
-        for box in t.mail.values():
+        for box in (*t.mail.values(), *t.files.values()):
             box.clear()
         self.srv = t.make_server(TOKEN, 0)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -87,6 +87,44 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("PUT", key, '{"d":"QUJD"}')[0], 507)
         t.mail["a"]["0" * 32] = ("QUJD", time.monotonic() - t.MAIL_AGE - 1, False)
         self.assertEqual(self.call("PUT", key, '{"d":"QUJD"}')[0], 200)  # the expired one made room
+
+    def raw(self, method, path, body=None, token=TOKEN):
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=5)
+        c.request(method, path, body, {"Authorization": "Bearer " + token})
+        r = c.getresponse()
+        out = r.status, r.read()
+        c.close()
+        return out
+
+    def test_files(self):
+        path, data = "/v1/file/b/" + "1" * 32, bytes(range(256)) * 4000
+        for m in ("GET", "PUT", "DELETE"):
+            self.assertEqual(self.raw(m, path, token="nope")[0], 401)
+        self.assertEqual(self.raw("GET", path)[0], 404)
+        self.assertEqual(self.call("PUT", path, data), (200, {"e": t.EPOCH}))
+        self.assertEqual(self.raw("GET", path), (200, data))
+        self.assertEqual(self.raw("GET", path.replace("/b/", "/a/"))[0], 404)
+        self.assertEqual(self.raw("DELETE", path)[0], 200)
+        self.assertEqual(self.raw("GET", path)[0], 404)
+        for bad in ("/v1/file/b", "/v1/file/b/", "/v1/file/c/" + "1" * 32, "/v1/file/b/../x"):
+            self.assertEqual(self.raw("PUT", bad, b"x")[0], 404)
+        self.raw("PUT", path, data)
+        self.assertEqual(self.call("DELETE", "/v1/mail/b")[0], 200)
+        self.assertEqual(t.files["b"], {})
+
+    def test_file_limits(self):
+        before = t.FILE_BODY, t.FILE_TOTAL
+        t.FILE_BODY, t.FILE_TOTAL = 1000, 2500
+        try:
+            path = "/v1/file/a/%032x"
+            self.assertEqual(self.raw("PUT", path % 1, b"x" * 1001)[0], 413)
+            self.assertEqual(self.raw("PUT", path % 1, b"")[0], 413)
+            self.assertEqual([self.raw("PUT", path % i, b"x" * 1000)[0] for i in (1, 2, 3, 2)], [200, 200, 507, 200])
+            t.files["a"]["%032x" % 1] = (b"x" * 1000, time.monotonic() - t.MAIL_AGE - 1)
+            self.assertEqual(self.raw("GET", path % 1)[0], 404)
+            self.assertEqual(self.raw("PUT", path % 3, b"x" * 1000)[0], 200)  # the expired one made room
+        finally:
+            t.FILE_BODY, t.FILE_TOTAL = before
 
     def test_alert_through_ntfy(self):
         calls = []

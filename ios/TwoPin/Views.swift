@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 import WidgetKit
@@ -71,6 +72,9 @@ struct HomeView: View {
     @State private var camera: MapCameraPosition = .automatic
     @State private var showPairing = false
     @State private var showAlerts = false
+    @State private var pickFace = false
+    @State private var pickedFace: PhotosPickerItem?
+    @State private var faceProblem: String?
     /// Settings and map are side by side.
     @State private var wide = false
 
@@ -184,6 +188,7 @@ struct HomeView: View {
                     Button("Open Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
                 }
             }
+            Section { faceRow }
             Button("Pairing") { showPairing = true }
                 .confirmationDialog("Pairing", isPresented: $showPairing, titleVisibility: .visible) {
                     if pairing.role == "a" {
@@ -199,14 +204,48 @@ struct HomeView: View {
                 } message: {
                     Text((pairing.role == "a"
                         ? "Paste the pairing code into TwoPin on the other phone. Anyone with this code can see both locations and take part in the chat, so send it privately and delete the message afterwards."
-                        : "This phone joined with a pairing code. Unpair to use a different one.") + "\n\nUnpairing also deletes the messages on this phone.")
+                        : "This phone joined with a pairing code. Unpair to use a different one.") + "\n\nUnpairing also deletes the messages and photos on this phone.")
                 }
         }
         .contentMargins(.horizontal, 16, for: .scrollContent)
     }
 
+    private var faceRow: some View {
+        HStack(spacing: 12) {
+            let face = chat.face(mine: true)
+            Avatar(name: sharer.name, mine: true, size: 40, face: face)
+            VStack(alignment: .leading) {
+                Text("My profile photo")
+                if let faceProblem { Text(faceProblem).font(.subheadline).foregroundStyle(.red) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if face == nil {
+                Button("Choose") { pickFace = true }
+            } else {
+                Menu("Change") {
+                    Button("Choose a photo", systemImage: "photo") { pickFace = true }
+                    Button("Remove", systemImage: "trash", role: .destructive) { try? chat.setFace(nil) }
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .photosPicker(isPresented: $pickFace, selection: $pickedFace, matching: .images)
+        .onChange(of: pickedFace) {
+            guard let item = pickedFace else { return }
+            pickedFace = nil
+            Task {
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw Problem("") }
+                    try chat.setFace(try await Task.detached { try Files.prepareFace(data) }.value)
+                    faceProblem = nil
+                } catch { faceProblem = "This photo cannot be used." }
+            }
+        }
+    }
+
     private func partnerRow(now: Date) -> some View {
-        HStack {
+        HStack(spacing: 12) {
+            Avatar(name: partner?.name ?? chat.peer ?? "Other phone", mine: false, size: 40, face: chat.face(mine: false))
             Button {
                 if let p = partner { center(on: p) }
             } label: {

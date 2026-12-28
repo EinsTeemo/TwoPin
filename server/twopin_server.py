@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """TwoPin relay. Holds the newest encrypted position of each phone, and encrypted
-messages until the other phone has stored them. All of it stays in RAM.
+messages and photos until the other phone has stored them. All of it stays in RAM.
 
-It never sees coordinates or texts: the phones encrypt them before upload, and the
+It never sees coordinates, texts or photos: the phones encrypt them before upload, and the
 key never reaches this server. Nothing is written to disk and nothing is logged.
 
 A phone that wants it is alerted through ntfy when it does not fetch a message
@@ -27,6 +27,9 @@ MAIL_AGE = 7 * 24 * 3600
 MAIL_COUNT = 500
 MAX_WAIT = 50  # nginx gives up after 60 seconds
 MAIL_ROUTE = re.compile(r"^/v1/mail/([ab])(?:/([0-9a-f]{32}))?(?:\?wait=(\d{1,2}))?$")
+FILE_BODY = 8 * 1024 * 1024  # setup-nginx.sh allows a little more
+FILE_TOTAL = 64 * 1024 * 1024  # for each phone; twopin.service sets the limit of the whole process
+FILE_ROUTE = re.compile(r"^/v1/file/([ab])/([0-9a-f]{32})$")
 NTFY = os.environ.get("TWOPIN_NTFY", "https://ntfy.sh")  # empty switches alerts off
 NTFY_AFTER = 3
 NTFY_RETRY = (5, 30)
@@ -38,17 +41,19 @@ lock = threading.Lock()
 
 # Waiting messages per receiving phone: {id: (blob, time, alerted)}, oldest first.
 mail = {"a": {}, "b": {}}
+# Waiting photos per receiving phone: {id: (bytes, time)}. Same lifetime as the message that belongs to it.
+files = {"a": {}, "b": {}}
 arrived = threading.Condition(lock)
 # Changes with every start. It tells the phones that waiting messages were lost and must be sent again.
 EPOCH = secrets.token_hex(8)
 
 
-def waiting(box):
-    """Messages for one phone, without expired ones. Call with the lock held."""
+def waiting(box, store=mail):
+    """Messages or photos for one phone, without expired ones. Call with the lock held."""
     old = time.monotonic() - MAIL_AGE
-    for key in [k for k, entry in mail[box].items() if entry[1] < old]:
-        del mail[box][key]
-    return mail[box]
+    for key in [k for k, entry in store[box].items() if entry[1] < old]:
+        del store[box][key]
+    return store[box]
 
 
 def alert(name, topic):
@@ -92,9 +97,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, code, data=None):
-        body = json.dumps(data if data is not None else {}).encode()
+        raw = isinstance(data, bytes)
+        body = data if raw else json.dumps(data if data is not None else {}).encode()
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/octet-stream" if raw else "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Accel-Buffering", "no")  # nginx must not park answers in a file
@@ -120,14 +126,21 @@ class Handler(BaseHTTPRequestHandler):
         parts = self.match(ROUTE)
         return parts and parts[0]
 
-    def blob(self, limit):
-        """Returns the uploaded text, or None after sending an error."""
+    def length(self, limit):
+        """Returns the size of the upload, or None after sending an error."""
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return self.reply(411)
         if not 0 < length <= limit:
             return self.reply(413)
+        return length
+
+    def blob(self, limit):
+        """Returns the uploaded text, or None after sending an error."""
+        length = self.length(limit)
+        if length is None:
+            return None
         try:
             blob = json.loads(self.rfile.read(length))["d"]
             if not isinstance(blob, str) or not BLOB.match(blob):
@@ -176,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(507 if full else 200, {"e": EPOCH})
 
     def delete_mail(self):
-        """Removes one message, or without an id the whole mailbox."""
+        """Removes one message, or without an id the whole mailbox and its photos."""
         parts = self.match(MAIL_ROUTE)
         if parts is None:
             return
@@ -186,6 +199,53 @@ class Handler(BaseHTTPRequestHandler):
                 mail[box].pop(key, None)
             else:
                 mail[box].clear()
+                files[box].clear()
+        self.reply(200)
+
+    def is_file(self):
+        return self.path.startswith("/v1/file/")
+
+    def get_file(self):
+        parts = self.match(FILE_ROUTE)
+        if parts is None:
+            return
+        with lock:
+            entry = waiting(parts[0], files).get(parts[1])
+        if entry:
+            self.reply(200, entry[0])
+        else:
+            self.reply(404)
+
+    def put_file(self):
+        parts = self.match(FILE_ROUTE)
+        if parts is None:
+            return
+        length = self.length(FILE_BODY)
+        if length is None:
+            return
+        name, key = parts
+
+        def full():
+            return sum(len(entry[0]) for k, entry in waiting(name, files).items() if k != key) + length > FILE_TOTAL
+
+        with lock:
+            if full():
+                return self.reply(507)
+        data = self.rfile.read(length)
+        if len(data) != length:
+            return self.reply(400)
+        with lock:
+            late = full()
+            if not late:
+                files[name][key] = (data, time.monotonic())
+        self.reply(507 if late else 200, {"e": EPOCH})
+
+    def delete_file(self):
+        parts = self.match(FILE_ROUTE)
+        if parts is None:
+            return
+        with lock:
+            files[parts[0]].pop(parts[1], None)
         self.reply(200)
 
     def do_GET(self):
@@ -193,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if self.is_mail():
             return self.get_mail()
+        if self.is_file():
+            return self.get_file()
         name = self.slot()
         if name is None:
             return
@@ -209,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if self.is_mail():
             return self.put_mail()
+        if self.is_file():
+            return self.put_file()
         name = self.slot()
         if name is None:
             return
@@ -222,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         if self.is_mail():
             return self.delete_mail()
+        if self.is_file():
+            return self.delete_file()
         name = self.slot()
         if name is None:
             return

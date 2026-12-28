@@ -73,9 +73,41 @@ struct Position: Codable, Equatable {
     }
 }
 
+/// A photo or GIF of a message. Either a file with its own id and key, which passes through the server encrypted,
+/// or a GIF from KLIPY with its url, which both phones load directly from there.
+struct Media: Codable, Hashable, Identifiable {
+    var id: String?
+    var key: String?
+    var url: String?
+    var w: Int
+    var h: Int
+    var gif: Bool?
+
+    /// False if anything is not as expected. The id becomes a file name, and the address is opened.
+    var isValid: Bool {
+        guard (1...100_000).contains(w), (1...100_000).contains(h) else { return false }
+        if let url { return id == nil && Self.isKlipy(url) }
+        return id?.wholeMatch(of: /[0-9a-f]{32}/) != nil && key.flatMap { Data(base64Encoded: $0) }?.count == 32
+    }
+
+    var isGif: Bool { gif == true }
+
+    static func isKlipy(_ url: String) -> Bool {
+        guard let u = URLComponents(string: url) else { return false }
+        return u.scheme == "https" && u.host?.hasSuffix(".klipy.com") == true && u.port == nil && u.user == nil
+    }
+}
+
 /// What travels through the mailbox of the other phone.
 struct Mail: Codable, Equatable {
+    /// A message of the chat. The next three are delivered like one but not shown as one:
     static let text = "text"
+    /// The sender's profile photo (none: removed).
+    static let face = "face"
+    /// Pins or unpins the message ref.
+    static let pin = "pin"
+    /// The access key for KLIPY.
+    static let key = "key"
     /// Confirms that the messages in ids are stored on the receiving phone.
     static let got = "got"
 
@@ -84,6 +116,9 @@ struct Mail: Codable, Equatable {
     var text: String?
     var ts: Int?
     var ids: [String]?
+    var media: Media?
+    var ref: String?
+    var on: Bool?
     /// The sender wants to be alerted through ntfy.
     var push: Bool?
 }
@@ -126,6 +161,28 @@ enum Sealed {
     static func unwrap<T: Decodable>(_ type: T.Type, _ blob: String, key: Data, role: String, id: String) throws -> T {
         try JSONDecoder().decode(type, from: unlock(blob, key: mailKey(key), aad: mailAad(role, id)))
     }
+
+    private static let block = 65536
+    /// The largest photo or GIF. The server accepts 8 MiB, with padding and encryption.
+    static let maxFile = 127 * block - 4
+
+    /// Each file has a random key of its own. Its size is rounded up to a multiple of 64 KiB.
+    static func lockFile(_ data: Data, _ m: Media) throws -> Data {
+        var plain = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) }
+        plain += data
+        plain += Data(count: (block - plain.count % block) % block)
+        return try AES.GCM.seal(plain, using: fileKey(m), authenticating: fileAad(m)).combined!
+    }
+
+    static func unlockFile(_ raw: Data, _ m: Media) throws -> Data {
+        let plain = try AES.GCM.open(.init(combined: raw), using: fileKey(m), authenticating: fileAad(m))
+        let size = plain.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        guard plain.count >= 4, size <= plain.count - 4 else { throw Problem("Damaged data from the server") }
+        return Data(plain.dropFirst(4).prefix(size))
+    }
+
+    private static func fileKey(_ m: Media) -> SymmetricKey { SymmetricKey(data: Data(base64Encoded: m.key ?? "") ?? Data()) }
+    private static func fileAad(_ m: Media) -> Data { Data("twopin2:file:\(m.id ?? "")".utf8) }
 
     static func lock(_ plain: Data, key: Data, aad: String) throws -> String {
         try AES.GCM.seal(plain, using: SymmetricKey(data: key), authenticating: Data(aad.utf8)).combined!.base64EncodedString()
@@ -205,12 +262,28 @@ enum Api {
         _ = try await call(p, "DELETE", "mail/\(p.role)/\(id)", nil)
     }
 
+    /// Leaves an encrypted photo for the other phone. Returns the epoch of the server.
+    static func putFile(_ p: Pairing, id: String, data: Data) async throws -> String {
+        let answer = try await call(p, "PUT", "file/\(p.partnerRole)/\(id)", data, timeout: 60)
+        return try JSONDecoder().decode(Epoch.self, from: answer ?? Data()).e
+    }
+
+    /// Nil means that the server does not have it (any more).
+    static func fetchFile(_ p: Pairing, id: String) async throws -> Data? {
+        try await call(p, "GET", "file/\(p.role)/\(id)", nil, timeout: 30)
+    }
+
+    static func removeFile(_ p: Pairing, id: String) async throws {
+        _ = try await call(p, "DELETE", "file/\(p.role)/\(id)", nil)
+    }
+
     static func clearMail(_ p: Pairing) async throws {
         _ = try await call(p, "DELETE", "mail/\(p.role)", nil)
         _ = try await call(p, "DELETE", "mail/\(p.partnerRole)", nil)
     }
 
     private static let oldServer = "The server needs the update for messages"
+    private static let oldServerForFiles = "The server needs the update for photos"
 
     private static func call(
         _ p: Pairing, _ method: String, _ slot: String, _ body: Data?, timeout: Double = 20, topic: String? = nil
@@ -220,7 +293,8 @@ enum Api {
         r.httpMethod = method
         r.httpBody = body
         r.setValue("Bearer \(p.token)", forHTTPHeaderField: "Authorization")
-        if body != nil { r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let file = slot.hasPrefix("file/")
+        if body != nil { r.setValue(file ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type") }
         if let topic { r.setValue(topic, forHTTPHeaderField: "X-Notify") }
         let (data, response) = try await URLSession.shared.data(for: r)
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
@@ -228,6 +302,7 @@ enum Api {
         case 404 where method == "GET": return nil
         case 401: throw Problem("The server rejected the access token")
         case 404 where slot.hasPrefix("mail/"): throw Problem(oldServer)
+        case 404 where file, 413 where file: throw Problem(oldServerForFiles, code: 413)
         case 507: throw Problem("Too many messages are waiting for the other phone", code: 507)
         case let code: throw Problem("The server answered with error \(code)", code: code)
         }
