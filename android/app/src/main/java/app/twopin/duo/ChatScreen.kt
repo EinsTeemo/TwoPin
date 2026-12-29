@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -353,7 +354,8 @@ private fun Entry(all: List<Message>, i: Int, name: String, face: String?, pinne
     var menu by remember { mutableStateOf(false) }
     val hold = { menu = true }
     Row(
-        Modifier.fillMaxWidth().combinedClickable(null, null, onLongClickLabel = "Options", onLongClick = hold) {}
+        Modifier.fillMaxWidth().background(if (menu) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent)
+            .combinedClickable(null, null, onLongClickLabel = "Options", onLongClick = hold) {}
             .padding(start = 16.dp, end = 16.dp, top = if (starts) 16.dp else 3.dp),
     ) {
         if (starts) Avatar(name, m.mine, 40, face) else Spacer(Modifier.width(40.dp))
@@ -371,17 +373,25 @@ private fun Entry(all: List<Message>, i: Int, name: String, face: String?, pinne
                     )
                 }
             }
-            if (m.text.isNotEmpty()) Text(m.text, color = look.text)
-            m.media?.let {
-                Picture(
-                    it,
-                    Modifier.padding(vertical = 3.dp).preview(it).clip(RoundedCornerShape(8.dp)).background(look.field)
-                        .combinedClickable(
-                            onClickLabel = "Enlarge", onLongClickLabel = "Options", onLongClick = hold,
-                            onClick = { if (m.file == Message.HERE) open(it) },
-                        ),
-                    m.file,
-                )
+            Box {
+                Column {
+                    if (m.text.isNotEmpty()) Text(m.text, color = look.text)
+                    m.media?.let {
+                        Picture(
+                            it,
+                            Modifier.padding(vertical = 3.dp).preview(it).clip(RoundedCornerShape(8.dp)).background(look.field)
+                                .combinedClickable(
+                                    onClickLabel = "Enlarge", onLongClickLabel = "Options", onLongClick = hold,
+                                    onClick = { if (m.file == Message.HERE) open(it) },
+                                ),
+                            m.file,
+                        )
+                    }
+                }
+                // In the gap beside the message, so that the text does not move.
+                if (pinned) {
+                    Icon(painterResource(R.drawable.ic_pinned), "Pinned", Modifier.offset((-14).dp, 5.dp).size(13.dp), MaterialTheme.colorScheme.primary)
+                }
             }
             Box {
                 DropdownMenu(menu, { menu = false }) {

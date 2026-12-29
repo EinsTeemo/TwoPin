@@ -125,7 +125,7 @@ What happens to a message:
 
 - **Photos:** tap +, choose up to five and send them. They appear in the chat; a tap enlarges one, and the arrow at the top right saves it to your photos. TwoPin shrinks photos to at most 2048 pixels and removes the location and camera details. GIFs from your own photos are sent unchanged, up to 8 MB.
 - **Profile photo:** choose it under **My profile photo** on the main screen. The other phone gets it like a message.
-- **Pins:** hold a message and choose **Pin**. The pin at the top right lists all pinned messages, and a tap jumps to one. Both phones share the same pins.
+- **Pins:** hold a message and choose **Pin**. The pin at the top right lists all pinned messages, and a tap jumps to one. A small pin beside a message marks it as pinned. Both phones share the same pins.
 - **Jump down:** when you read older messages, an arrow at the bottom right takes you back. It is coloured when something new has arrived.
 
 A photo is deleted from the server's memory as soon as the other phone has stored it, at the latest after 7 days.

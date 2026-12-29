@@ -39,12 +39,11 @@ struct ChatView: View {
                     ForEach(Array(all.enumerated()), id: \.element.id) { i, m in
                         Entry(
                             all: all, index: i, name: m.mine ? sharer.name : peer, face: m.mine ? mine : theirs, pinned: pinned.contains(m.id),
-                            edge: edge
+                            edge: edge, flash: flash == m.id
                         ) {
                             typing = false
                             open = $0
                         }
-                        .background(Color.twoPin.opacity(flash == m.id ? 0.18 : 0))
                         .id(m.id)
                     }
                     // The heights of older messages are estimates, this one is certain.
@@ -261,6 +260,7 @@ private struct Entry: View {
     let face: String?
     let pinned: Bool
     let edge: CGFloat
+    let flash: Bool
     let open: (Media) -> Void
     @EnvironmentObject private var chat: Chat
 
@@ -293,15 +293,25 @@ private struct Entry: View {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                         }
                     }
-                    if !message.text.isEmpty { Text(message.text) }
-                    if let media = message.media {
-                        Button { if message.file == nil { open(media) } } label: {
-                            Picture(media: media, file: message.file)
-                                .frame(width: media.preview.width, height: media.preview.height)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !message.text.isEmpty { Text(message.text) }
+                        if let media = message.media {
+                            Button { if message.file == nil { open(media) } } label: {
+                                Picture(media: media, file: message.file)
+                                    .frame(width: media.preview.width, height: media.preview.height)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, 3)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.vertical, 3)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if pinned {
+                            // In the gap beside the message, so that the text does not move.
+                            Image(systemName: "pin.fill").font(.system(size: 11)).foregroundStyle(Color.twoPin)
+                                .frame(width: 12, height: 20).offset(x: -14)
+                                .accessibilityLabel("Pinned")
+                        }
                     }
                     // Shown on its own only where it differs from the line above the group.
                     if message.mine, !first, let top = (0...index).last(where: starts), all[top].status != message.status {
@@ -315,6 +325,9 @@ private struct Entry: View {
             .padding(.top, first ? 16 : 3)
             // Holding works anywhere in the row, not only on the text.
             .contentShape(Rectangle())
+            // Not see-through, so that the row stands out while iOS dims the rest behind the menu.
+            .background(Color.twoPin.opacity(flash ? 0.18 : 0))
+            .background(Color.chatBack)
             .contextMenu { menu }
         }
     }
