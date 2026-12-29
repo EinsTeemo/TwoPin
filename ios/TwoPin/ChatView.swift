@@ -21,6 +21,8 @@ struct ChatView: View {
     @State private var fresh = false
     /// Runs while the list moves to the newest message.
     @State private var following: Task<Void, Never>?
+    /// Width kept free on the right, on the iPhone Duo for the status bar.
+    @State private var edge: CGFloat = 0
     @FocusState private var typing: Bool
 
     private var away: Bool { far && !atEnd && following == nil }
@@ -36,12 +38,12 @@ struct ChatView: View {
                     let mine = chat.face(mine: true), theirs = chat.face(mine: false)
                     ForEach(Array(all.enumerated()), id: \.element.id) { i, m in
                         Entry(
-                            all: all, index: i, name: m.mine ? sharer.name : peer, face: m.mine ? mine : theirs, pinned: pinned.contains(m.id)
+                            all: all, index: i, name: m.mine ? sharer.name : peer, face: m.mine ? mine : theirs, pinned: pinned.contains(m.id),
+                            edge: edge
                         ) {
                             typing = false
                             open = $0
                         }
-                        .padding(.horizontal, 16)
                         .background(Color.twoPin.opacity(flash == m.id ? 0.18 : 0))
                         .id(m.id)
                     }
@@ -58,6 +60,8 @@ struct ChatView: View {
                 }
             }
             .defaultScrollAnchor(.bottom)
+            .ignoresSafeArea(.container, edges: .trailing) // the rows react up to the edge of the screen
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.trailing } action: { edge = $0 }
             .scrollDismissesKeyboard(.interactively)
             // Follows new messages, but not while older ones are being read.
             .onChange(of: chat.messages.last?.id) {
@@ -256,6 +260,7 @@ private struct Entry: View {
     let name: String
     let face: String?
     let pinned: Bool
+    let edge: CGFloat
     let open: (Media) -> Void
     @EnvironmentObject private var chat: Chat
 
@@ -268,13 +273,15 @@ private struct Entry: View {
 
     var body: some View {
         let first = starts(index)
-        VStack(spacing: 16) {
+        VStack(spacing: 0) {
             if newDay(index) {
                 HStack(spacing: 8) {
                     line
                     Text(message.date.formatted(date: .long, time: .omitted)).font(.caption).foregroundStyle(.secondary).fixedSize()
                     line
                 }
+                .padding([.horizontal, .top], 16)
+                .padding(.trailing, edge)
             }
             HStack(alignment: .top, spacing: 12) {
                 if first { Avatar(name: name, mine: message.mine, size: 40, face: face) } else { Color.clear.frame(width: 40, height: 1) }
@@ -286,7 +293,7 @@ private struct Entry: View {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                         }
                     }
-                    if !message.text.isEmpty { Text(message.text).contextMenu { menu } }
+                    if !message.text.isEmpty { Text(message.text) }
                     if let media = message.media {
                         Button { if message.file == nil { open(media) } } label: {
                             Picture(media: media, file: message.file)
@@ -294,8 +301,6 @@ private struct Entry: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                         .buttonStyle(.plain)
-                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
-                        .contextMenu { menu }
                         .padding(.vertical, 3)
                     }
                     // Shown on its own only where it differs from the line above the group.
@@ -305,8 +310,13 @@ private struct Entry: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.horizontal, 16)
+            .padding(.trailing, edge)
+            .padding(.top, first ? 16 : 3)
+            // Holding works anywhere in the row, not only on the text.
+            .contentShape(Rectangle())
+            .contextMenu { menu }
         }
-        .padding(.top, first ? 16 : 3)
     }
 
     @ViewBuilder private var menu: some View {
