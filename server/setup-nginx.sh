@@ -34,7 +34,13 @@ echo "== 3/3 nginx"
 NEW=yes
 [ ! -e "$CONF" ] || NEW=no
 [ ! -e "$CONF" ] || cp -p "$CONF" /root/twopin-nginx.bak
-sed "s/@DOMAIN@/$D/g" > "$CONF" <<'N'
+# certbot's own TLS settings are used if they are there.
+TLS=/etc/letsencrypt/options-ssl-nginx.conf
+DH=/etc/letsencrypt/ssl-dhparams.pem
+SKIP=
+[ -e "$TLS" ] || SKIP="$SKIP;\\#$TLS#d"
+[ -e "$DH" ] || SKIP="$SKIP;\\#$DH#d"
+sed "s/@DOMAIN@/$D/g$SKIP" > "$CONF" <<'N'
 # TwoPin location relay
 server {
     listen 443 ssl http2;
@@ -42,6 +48,8 @@ server {
     server_name @DOMAIN@;
     ssl_certificate /etc/letsencrypt/live/@DOMAIN@/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/@DOMAIN@/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
     access_log off;
     client_max_body_size 8k;
     location / {
